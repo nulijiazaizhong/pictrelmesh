@@ -1,0 +1,20 @@
+[workspace]
+resolver = "2"
+members = ["server", "protocol", "client/core"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+
+[workspace.dependencies]
+mesh-protocol = { path = "protocol" }
+anyhow = "1"
+tokio = { version = "1", features = ["full"] }
+sodiumoxide = "0.2.7"
+base64 = "0.22"
+futures-util = { version = "0.3", features = ["sink"] }
+protobuf = "3.7"
+
+[profile.release]
+strip = true

@@ -1,0 +1,17 @@
+[package]
+name = "mesh-protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+tokio.workspace = true
+sodiumoxide.workspace = true
+futures-util.workspace = true
+protobuf.workspace = true
+bytes = "1"
+tokio-util = { version = "0.7", features = ["codec"] }
+
+[build-dependencies]
+protobuf-codegen = "3.7"

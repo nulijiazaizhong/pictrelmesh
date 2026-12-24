@@ -1,0 +1,15 @@
+/.tools/
+/.upstream-*/
+/target/
+/dist/
+/data/
+**/.dart_tool/
+**/build/
+**/ephemeral/
+*.log
+.env
+.env.*
+!.env.example
+server.key
+used-devices.bin
+used-devices.tmp

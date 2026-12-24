@@ -1,0 +1,18 @@
+[package]
+name = "pictrelmesh-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+mesh-protocol.workspace = true
+anyhow.workspace = true
+tokio.workspace = true
+sodiumoxide.workspace = true
+base64.workspace = true
+futures-util.workspace = true
+winapi = { version = "0.3", features = ["wingdi", "winuser", "processthreadsapi", "wtsapi32"] }
+openh264 = "0.9"

@@ -1,0 +1,13 @@
+[package]
+name = "pictrelmesh-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mesh-protocol.workspace = true
+anyhow.workspace = true
+tokio.workspace = true
+sodiumoxide.workspace = true
+base64.workspace = true
+futures-util.workspace = true
