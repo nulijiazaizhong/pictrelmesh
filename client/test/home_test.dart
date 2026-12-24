@@ -128,7 +128,7 @@ void main() {
       await tester.tap(find.text(value).last);
       await tester.pumpAndSettle();
     }
-    await tester.tap(find.byType(SwitchListTile));
+    await tester.tap(find.text('自动同意新请求'));
     await tester.pumpAndSettle();
     expect(find.textContaining('可直接观看'), findsOneWidget);
     await tester.tap(find.text('应用'));
@@ -140,7 +140,7 @@ void main() {
     expect(find.text('720p · 24 FPS · 最多 3 人 · 自动同意新请求'), findsOneWidget);
     await tester.tap(find.text('分享设置'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byType(SwitchListTile));
+    await tester.tap(find.text('自动同意新请求'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('应用'));
     await tester.pumpAndSettle();
@@ -148,6 +148,31 @@ void main() {
     await tester.pumpWidget(PictrelMesh(directory));
     await tester.pumpAndSettle();
     expect(find.text('720p · 24 FPS · 最多 3 人 · 逐人批准'), findsOneWidget);
+  });
+
+  testWidgets('游戏模式记住开关，退出后恢复原有上限和审批设置', (tester) async {
+    File.fromUri(directory.uri.resolve('server.json'))
+        .writeAsStringSync('{"host":"localhost","key":"test"}');
+    File.fromUri(directory.uri.resolve('share.json')).writeAsStringSync(
+        '{"quality":1,"fps":24,"capacity":2,"automatic":false}');
+    for (final enable in [true, false]) {
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpWidget(PictrelMesh(directory));
+      await tester.pumpAndSettle();
+      expect(
+          find.textContaining(
+              enable ? '720p · 24 FPS' : '游戏模式 · 1080p · 90 FPS'),
+          findsOneWidget);
+      await tester.tap(find.text('分享设置'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('游戏模式'));
+      await tester.pumpAndSettle();
+      expect(find.text('帧率上限'), enable ? findsNothing : findsOneWidget);
+      await tester.tap(find.text('应用'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('最多 2 人 · 逐人批准'), findsOneWidget);
+    }
+    expect(find.textContaining('720p · 24 FPS'), findsOneWidget);
   });
 
   testWidgets('在窄窗口复制完整网页房间链接', (tester) async {

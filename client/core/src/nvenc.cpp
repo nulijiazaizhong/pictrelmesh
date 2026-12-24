@@ -10,6 +10,8 @@ using Microsoft::WRL::ComPtr;
 struct Desktop;
 ID3D11Device* desktop_device(Desktop* desktop, unsigned& width, unsigned& height);
 bool desktop_copy(Desktop* desktop, ID3D11Texture2D* texture, bool& ready);
+bool desktop_acquire(Desktop* desktop, bool ready, ComPtr<ID3D11Texture2D>& frame);
+void desktop_release(Desktop* desktop);
 
 namespace {
 const char shader[] = R"(
@@ -23,7 +25,7 @@ float4 vertex(uint id : SV_VertexID) : SV_Position {
 float4 pixel(float4 pos : SV_Position) : SV_Target {
   float3 color = screen.Sample(linearClamp, pos.xy * pixelSize).rgb;
   int2 p = int2(pos.xy) - cursor;
-  if (all(p >= 0) && all(p < 64)) {
+  [branch] if (all(p >= 0) && all(p < 64)) {
     float3 black = pointerMasks.Load(int3(p, 0)).rgb;
     float3 white = pointerMasks.Load(int3(p + int2(64, 0), 0)).rgb;
     color = lerp(black, white, color);
@@ -53,7 +55,8 @@ struct Compositor {
   HDC dc = nullptr;
   HBITMAP bitmap = nullptr;
   void* pixels = nullptr;
-  bool ready = false;
+  bool ready = false, canSample = true;
+  ComPtr<ID3D11Texture2D> gameTarget;
 
   ~Compositor() {
     if (dc) DeleteDC(dc);
@@ -94,7 +97,26 @@ struct Compositor {
   }
 
   bool draw(ID3D11DeviceContext* ctx, Desktop* desktop, unsigned w, unsigned h, HCURSOR cursor, int x, int y) {
-    if (!desktop_copy(desktop, source.Get(), ready)) return false;
+    ComPtr<ID3D11ShaderResourceView> liveView;
+    if (gameTarget) {
+      ComPtr<ID3D11Texture2D> frame;
+      if (!desktop_acquire(desktop, ready, frame)) return false;
+      if (!frame) return true;
+      ready = true;
+      D3D11_TEXTURE2D_DESC desc{};
+      frame->GetDesc(&desc);
+      if (!cursor && w == desc.Width && h == desc.Height) {
+        ctx->CopyResource(gameTarget.Get(), frame.Get());
+        desktop_release(desktop);
+        return true;
+      }
+      if (canSample && (desc.BindFlags & D3D11_BIND_SHADER_RESOURCE)) {
+        ComPtr<ID3D11Device> device;
+        ctx->GetDevice(&device);
+        canSample = SUCCEEDED(device->CreateShaderResourceView(frame.Get(), nullptr, &liveView));
+      }
+      if (!liveView) ctx->CopyResource(source.Get(), frame.Get());
+    } else if (!desktop_copy(desktop, source.Get(), ready)) return false;
     struct { int x, y; float dx, dy; } position{-64, -64, 1.f / w, 1.f / h};
     // Rendering on black and white preserves both alpha and monochrome cursors.
     if (cursor && PatBlt(dc, 0, 0, 64, 64, BLACKNESS) && PatBlt(dc, 64, 0, 64, 64, WHITENESS) &&
@@ -112,11 +134,12 @@ struct Compositor {
     ctx->PSSetShader(pixel.Get(), nullptr, 0);
     ctx->PSSetSamplers(0, 1, sampler.GetAddressOf());
     ctx->PSSetConstantBuffers(0, 1, constants.GetAddressOf());
-    ID3D11ShaderResourceView* views[] = {screenView.Get(), maskView.Get()};
+    ID3D11ShaderResourceView* views[] = {liveView ? liveView.Get() : screenView.Get(), maskView.Get()};
     ctx->PSSetShaderResources(0, 2, views);
     ctx->OMSetRenderTargets(1, target.GetAddressOf(), nullptr);
     ctx->Draw(3, 0);
     ctx->ClearState();
+    if (gameTarget) desktop_release(desktop);
     return true;
   }
 };
@@ -155,7 +178,7 @@ struct NvEncoder {
     }
   }
 
-  bool open(Desktop* desktop, unsigned w, unsigned h, unsigned fps, unsigned bitrate) {
+  bool open(Desktop* desktop, unsigned w, unsigned h, unsigned fps, unsigned bitrate, bool game) {
     library = LoadLibraryExW(L"nvEncodeAPI64.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!library) return false;
     auto create = reinterpret_cast<decltype(&NvEncodeAPICreateInstance)>(
@@ -179,7 +202,7 @@ struct NvEncoder {
     NV_ENC_INITIALIZE_PARAMS init{};
     init.version = NV_ENC_INITIALIZE_PARAMS_VER;
     init.encodeGUID = NV_ENC_CODEC_H264_GUID;
-    init.presetGUID = NV_ENC_PRESET_P2_GUID;
+    init.presetGUID = game ? NV_ENC_PRESET_P1_GUID : NV_ENC_PRESET_P2_GUID;
     init.tuningInfo = NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY;
     init.darWidth = init.encodeWidth = width = w;
     init.darHeight = init.encodeHeight = height = h;
@@ -206,6 +229,10 @@ struct NvEncoder {
     rc.enableLookahead = 0;
     rc.lookaheadDepth = 0;
     rc.zeroReorderDelay = 1;
+    if (game) {
+      rc.multiPass = NV_ENC_MULTI_PASS_DISABLED;
+      rc.enableAQ = rc.enableTemporalAQ = 0;
+    }
     auto& avc = config.encodeCodecConfig.h264Config;
     avc.idrPeriod = config.gopLength;
     avc.repeatSPSPPS = 1;
@@ -218,6 +245,7 @@ struct NvEncoder {
     if (local) {
       compositor = std::make_unique<Compositor>();
       if (!compositor->open(device.Get(), input.Get(), sw, sh)) compositor.reset();
+      else if (game) compositor->gameTarget = input;
     }
     NV_ENC_REGISTER_RESOURCE resource{};
     resource.version = NV_ENC_REGISTER_RESOURCE_VER;
@@ -265,10 +293,10 @@ struct NvEncoder {
 }  // namespace
 
 extern "C" NvEncoder* nvenc_open(Desktop* desktop, unsigned w, unsigned h, unsigned fps,
-                                unsigned bitrate, bool* direct) noexcept {
+                                unsigned bitrate, bool game, bool* direct) noexcept {
   try {
     auto encoder = std::make_unique<NvEncoder>();
-    if (!encoder->open(desktop, w, h, fps, bitrate)) return nullptr;
+    if (!encoder->open(desktop, w, h, fps, bitrate, game)) return nullptr;
     *direct = encoder->compositor != nullptr;
     return encoder.release();
   } catch (const std::bad_alloc&) { return nullptr; }

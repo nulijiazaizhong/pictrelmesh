@@ -301,7 +301,7 @@ class _HomeState extends State<Home> {
   static const sizes = ['540p', '720p', '1080p', '1440p', '4K'];
   static const rates = [15, 24, 30, 60, 90, 120, 144];
   int shareQuality = 4, shareFps = 144, capacity = 1;
-  bool automatic = false;
+  bool automatic = false, gameMode = false;
   String roster = '';
   List<List<String>> get people => const LineSplitter()
       .convert(roster)
@@ -708,7 +708,8 @@ class _HomeState extends State<Home> {
     engine.start(server.host, server.key, watching ? id.text : '');
     if (!watching) {
       if (!applyScreen(screen!)) return;
-      engine.shareSettings(shareQuality, shareFps, capacity, automatic ? 1 : 0);
+      engine.shareSettings(shareQuality, shareFps, capacity, automatic ? 1 : 0,
+          gameMode ? 1 : 0);
     }
     for (final (i, node) in profiles.indexed) {
       engine.addNode(i, node.host, node.key, i == selectedProfile);
@@ -794,7 +795,9 @@ class _HomeState extends State<Home> {
           zoom.value = Matrix4.identity();
         }
         if (phase == 'viewing') paused = remotePaused;
-        final nextAspect = paused ? null : StreamStats.parse(metrics)?.aspect;
+        final stats = StreamStats.parse(metrics);
+        if (stats?.requestedFps != null) targetFps = stats!.requestedFps!;
+        final nextAspect = paused ? null : stats?.aspect;
         if (nextAspect != null) {
           if (aspect != null && (aspect! - nextAspect).abs() > 0.01) {
             zoom.value = Matrix4.identity();
@@ -842,7 +845,7 @@ class _HomeState extends State<Home> {
       context: context,
       builder: (context) => AlertDialog(
               scrollable: true,
-              title: const Text('PictrelMesh  0.8.1'),
+              title: const Text('PictrelMesh  0.9.0'),
               content: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -1278,6 +1281,7 @@ class _HomeState extends State<Home> {
         shareFps = fps;
         capacity = limit;
         automatic = auto;
+        gameMode = data['gameMode'] == true;
       } else {
         throw const FormatException();
       }
@@ -1297,6 +1301,7 @@ class _HomeState extends State<Home> {
             'quality': shareQuality,
             'fps': shareFps,
             'capacity': capacity,
+            'gameMode': gameMode,
             'automatic': automatic
           }),
           flush: true);
@@ -1306,8 +1311,12 @@ class _HomeState extends State<Home> {
     }
   }
 
-  String get policy =>
-      '${sizes[shareQuality]} · $shareFps FPS · 最多 $capacity 人 · ${automatic ? '自动同意新请求' : '逐人批准'}';
+  String get policy {
+    final video = gameMode
+        ? '游戏模式 · 1080p · 90 FPS'
+        : '${sizes[shareQuality]} · $shareFps FPS';
+    return '$video · 最多 $capacity 人 · ${automatic ? '自动同意新请求' : '逐人批准'}';
+  }
 
   Widget sharingButton() => TextButton.icon(
       onPressed: sharingSettings,
@@ -1317,6 +1326,7 @@ class _HomeState extends State<Home> {
   Future<void> sharingSettings() async {
     final session = generation;
     var q = shareQuality, fps = shareFps, limit = capacity, auto = automatic;
+    var game = gameMode;
     String warning = '';
     await showDialog<void>(
         context: context,
@@ -1345,12 +1355,24 @@ class _HomeState extends State<Home> {
                           mainAxisSize: MainAxisSize.min,
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            choice('画质上限', q, sizes.asMap(), (v) => q = v),
-                            choice(
-                                '帧率上限',
-                                fps,
-                                {for (final n in rates) n: '$n FPS'},
-                                (v) => fps = v),
+                            SwitchListTile(
+                                contentPadding: EdgeInsets.zero,
+                                title: const Text('游戏模式'),
+                                subtitle:
+                                    const Text('1080p · 90 FPS · 优先低负载硬编码'),
+                                value: game,
+                                onChanged: (v) => refresh(() => game = v)),
+                            if (game)
+                              Text('建议分享单个屏幕。新版 Windows 观看端默认跟随，网页需手选 90 FPS。',
+                                  style: TextStyle(fontSize: 13, color: muted))
+                            else ...[
+                              choice('画质上限', q, sizes.asMap(), (v) => q = v),
+                              choice(
+                                  '帧率上限',
+                                  fps,
+                                  {for (final n in rates) n: '$n FPS'},
+                                  (v) => fps = v),
+                            ],
                             choice(
                                 '观看人数上限',
                                 limit,
@@ -1381,8 +1403,8 @@ class _HomeState extends State<Home> {
                         onPressed: () {
                           if (session == generation && mounted) {
                             if (state == 'sharing' &&
-                                engine.shareSettings(
-                                        q, fps, limit, auto ? 1 : 0) !=
+                                engine.shareSettings(q, fps, limit,
+                                        auto ? 1 : 0, game ? 1 : 0) !=
                                     1) {
                               refresh(
                                   () => warning = '请先处理待审批请求或断开多余连接，再降低人数上限。');
@@ -1393,6 +1415,7 @@ class _HomeState extends State<Home> {
                               shareFps = fps;
                               capacity = limit;
                               automatic = auto;
+                              gameMode = game;
                             });
                             saveShareSettings();
                           }

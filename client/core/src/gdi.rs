@@ -209,6 +209,7 @@ extern "C" {
         height: u32,
         fps: u32,
         bitrate: u32,
+        game: bool,
         direct: *mut bool,
     ) -> *mut c_void;
     fn nvenc_frame(
@@ -238,7 +239,7 @@ impl Drop for NvEncoder {
 }
 
 impl NvEncoder {
-    pub fn new(screen: &Capturer, fps: u32, bitrate: u32) -> Option<Self> {
+    pub fn new(screen: &Capturer, fps: u32, bitrate: u32, game: bool) -> Option<Self> {
         if std::env::var_os("MESH_DISABLE_NVENC").is_some_and(|v| v == "1") {
             return None;
         }
@@ -251,6 +252,7 @@ impl NvEncoder {
                 h as u32,
                 fps,
                 bitrate,
+                game,
                 &mut direct,
             )
         };
@@ -485,7 +487,7 @@ mod tests {
         for fps in [60, 90, 120, 144] {
             let mut direct = false;
             let handle =
-                unsafe { nvenc_open(null_mut(), 3840, 2160, fps, 32_000_000, &mut direct) };
+                unsafe { nvenc_open(null_mut(), 3840, 2160, fps, 32_000_000, false, &mut direct) };
             assert!(!handle.is_null() && !direct);
             let enc = NvEncoder { handle, direct };
             let mut decoder = Decoder::new().unwrap();

@@ -34,8 +34,8 @@ class Engine {
   late final viewerAction = _lib.lookupFunction<Void Function(Uint32, Int32),
       void Function(int, int)>('mesh_viewer_action');
   late final shareSettings = _lib.lookupFunction<
-      Int32 Function(Int32, Int32, Int32, Int32),
-      int Function(int, int, int, int)>('mesh_share_settings');
+      Int32 Function(Int32, Int32, Int32, Int32, Int32),
+      int Function(int, int, int, int, int)>('mesh_share_options');
   late final preferences = _lib.lookupFunction<
       Void Function(Int32, Int32, Int32),
       void Function(int, int, int)>('mesh_preferences');

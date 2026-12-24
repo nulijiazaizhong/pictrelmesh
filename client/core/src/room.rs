@@ -1,4 +1,7 @@
-use crate::{video::Preset, INSTANCE};
+use crate::{
+    video::{Preset, ShareProfile},
+    INSTANCE,
+};
 use std::{collections::BTreeMap, fmt::Write, time::Instant};
 use tokio::sync::oneshot;
 
@@ -59,7 +62,7 @@ pub struct Room {
     serial: u32,
     limit: usize,
     automatic: bool,
-    pub preset: Preset,
+    pub profile: ShareProfile,
 }
 
 impl Default for Room {
@@ -69,7 +72,7 @@ impl Default for Room {
             serial: 0,
             limit: 1,
             automatic: false,
-            preset: Preset::new(4, 144).unwrap(),
+            profile: ShareProfile::new(Preset::new(4, 144).unwrap(), false),
         }
     }
 }
@@ -184,6 +187,17 @@ impl Room {
 
 #[no_mangle]
 pub extern "C" fn mesh_share_settings(quality: i32, fps: i32, limit: i32, automatic: i32) -> i32 {
+    mesh_share_options(quality, fps, limit, automatic, 0)
+}
+
+#[no_mangle]
+pub extern "C" fn mesh_share_options(
+    quality: i32,
+    fps: i32,
+    limit: i32,
+    automatic: i32,
+    game: i32,
+) -> i32 {
     let Some(preset) = Preset::new(quality, fps) else {
         return 0;
     };
@@ -197,7 +211,7 @@ pub extern "C" fn mesh_share_settings(quality: i32, fps: i32, limit: i32, automa
     }
     room.limit = limit as usize;
     room.automatic = automatic == 1;
-    room.preset = preset;
+    room.profile = ShareProfile::new(preset, game == 1);
     1
 }
 

@@ -22,7 +22,9 @@ class StreamStats {
       this.resolution,
       this.decode,
       this.aspect,
-      this.hostFps);
+      this.hostFps,
+      this.requestedFps);
+  final int? requestedFps;
   final double? aspect;
   final int? hostFps;
 
@@ -32,6 +34,8 @@ class StreamStats {
 
   static StreamStats? parse(String record) {
     final fields = record.split(' ');
+    final requested =
+        fields.length == 12 ? int.tryParse(fields.removeLast()) : null;
     if (fields.length != 10 && fields.length != 11) return null;
     final limit =
         fields.length == 11 ? int.tryParse(fields.removeLast()) : null;
@@ -51,7 +55,8 @@ class StreamStats {
         ready ? '${fields[7]} × ${fields[8]}' : '切换中',
         ready ? fields[9] : '—',
         ready ? nums[7] / nums[8] : null,
-        _rates.contains(limit) ? limit : null);
+        _rates.contains(limit) ? limit : null,
+        _rates.contains(requested) ? requested : null);
   }
 
   bool has(int path) => (available & (1 << path)) != 0;

@@ -89,7 +89,7 @@ pub extern "C" fn mesh_preferences(route: i32, quality: i32, fps: i32) {
         if !app.nodes.lock().unwrap().switching() {
             prefs.route = route as usize;
         }
-        prefs.preset = preset;
+        prefs.choose(preset);
     }
 }
 

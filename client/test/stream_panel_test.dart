@@ -47,6 +47,9 @@ void main() {
     expect(chosen, (0, 2, 144));
     expect(StreamStats.parse('3 0 4 24 32 60.0 22.2 3840 2160 4.1')!.resolution,
         '3840 × 2160');
+    final game = StreamStats.parse('3 0 2 2 7 89.9 8.7 1920 1080 2.9 90 90')!;
+    expect(game.hostFps, 90);
+    expect(game.requestedFps, 90);
     final grip = find.byIcon(Icons.drag_indicator);
     final before = tester.getTopLeft(grip);
     await tester.drag(grip, const Offset(200, 180));

@@ -91,7 +91,27 @@ impl Preset {
 }
 
 #[derive(Clone, Copy, PartialEq)]
+pub struct ShareProfile {
+    pub limit: Preset,
+    game: bool,
+}
+
+impl ShareProfile {
+    pub fn new(limit: Preset, game: bool) -> Self {
+        Self {
+            limit: if game {
+                Preset::new(2, 90).unwrap()
+            } else {
+                limit
+            },
+            game,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
 pub struct Preferences {
+    manual: bool,
     pub route: usize,
     pub preset: Preset,
     pub screen: u8,
@@ -101,6 +121,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             route: 0,
+            manual: false,
             preset: Preset::new(2, 30).unwrap(),
             screen: 0,
         }
@@ -108,6 +129,17 @@ impl Default for Preferences {
 }
 
 impl Preferences {
+    pub fn choose(&mut self, preset: Preset) {
+        self.manual |= self.preset != preset;
+        self.preset = preset;
+    }
+
+    fn follow_game(&mut self, game: bool) {
+        if !self.manual {
+            self.preset = ShareProfile::new(Self::default().preset, game).limit;
+        }
+    }
+
     fn select(self, available: usize) -> Result<usize> {
         ensure!(available != 0, "连接已断开，请重新发起观看");
         Ok(if available == 2 || (available == 3 && self.route == 2) {
@@ -299,16 +331,21 @@ impl Codec {
 struct Capture {
     codec: Codec,
     screen: Capturer,
+    game: bool,
 }
 
 impl Capture {
-    fn new(preset: Preset, source: Arc<Selection>) -> Result<Self> {
+    fn new(preset: Preset, source: Arc<Selection>, game: bool) -> Result<Self> {
         let screen = Capturer::new(PROFILES[preset.quality()].0, source)?;
-        let codec = match NvEncoder::new(&screen, preset.fps(), preset.bitrate()) {
+        let codec = match NvEncoder::new(&screen, preset.fps(), preset.bitrate(), game) {
             Some(hw) => Codec::Nvidia(hw),
             None => Codec::software(preset, &screen)?,
         };
-        Ok(Self { codec, screen })
+        Ok(Self {
+            codec,
+            screen,
+            game,
+        })
     }
     fn encode_into(
         &mut self,
@@ -352,6 +389,7 @@ struct Request {
 const SCREENS: &[u8; 9] = b"\xffPMSCRN01";
 const STATS: &[u8; 9] = b"\xffPMSTAT01";
 const FPS_LIMIT: &[u8; 9] = b"\xffPMFPS001";
+const GAME_MODE: &[u8; 9] = b"\xffPMGAME01";
 
 struct View {
     epoch: u64,
@@ -386,13 +424,13 @@ struct EncodedFrame {
 }
 
 fn encode_frames(
-    mut jobs: mpsc::Receiver<Option<(Request, Arc<Selection>, Preset)>>,
+    mut jobs: mpsc::Receiver<Option<(Request, Arc<Selection>, ShareProfile)>>,
     output: mpsc::Sender<Result<EncodedFrame>>,
 ) {
     // DXGI/GDI resources stay on their owning thread. Only the network loop touches the sockets.
     let mut encoder: Option<(Request, Capture)> = None;
     while let Some(input) = jobs.blocking_recv() {
-        let Some((job, source, limit)) = input else {
+        let Some((job, source, profile)) = input else {
             encoder = None;
             continue;
         };
@@ -400,14 +438,16 @@ fn encode_frames(
             break;
         }
         let frame = (|| -> Result<_> {
-            let preset = job.preset.limited(limit);
+            let preset = job.preset.limited(profile.limit);
             if encoder.as_ref().is_some_and(|(prev, capture)| {
-                prev.preset != preset || !Arc::ptr_eq(&capture.screen.source, &source)
+                prev.preset != preset
+                    || capture.game != profile.game
+                    || !Arc::ptr_eq(&capture.screen.source, &source)
             }) {
                 encoder = None;
             }
             if encoder.is_none() {
-                encoder = Some((job, Capture::new(preset, source)?));
+                encoder = Some((job, Capture::new(preset, source, profile.game)?));
             }
             let (prev, capture) = encoder.as_mut().context("采集初始化失败")?;
             let mut data = job.header();
@@ -507,13 +547,17 @@ pub async fn capture(mut links: Links, app: &App, id: u32) -> Result<()> {
                     app.room.lock().unwrap().connected(id,ROUTE[i]);
                     links.send(i,STATS).await;
                 }
-                let limit=app.room.lock().unwrap().preset;
-                if announced!=Some((job.epoch,limit.fps())) {
-                    announced=Some((job.epoch,limit.fps()));
-                    let mut notice=FPS_LIMIT.to_vec();
-                    notice.extend(job.epoch.to_le_bytes());
-                    notice.push(limit.fps() as u8);
-                    links.send(i,&notice).await;
+                let profile=app.room.lock().unwrap().profile;
+                let limit=profile.limit;
+                if announced!=Some((job.epoch,profile)) {
+                    announced=Some((job.epoch,profile));
+                    next_due=Instant::now();
+                    for (tag,value) in [(FPS_LIMIT,limit.fps() as u8),(GAME_MODE,u8::from(profile.game))] {
+                        let mut notice=tag.to_vec();
+                        notice.extend(job.epoch.to_le_bytes());
+                        notice.push(value);
+                        links.send(i,&notice).await;
+                    }
                 }
                 // A header-only reply retires a redundant pull before capture. Never drop encoded reference frames.
                 if pending.is_some() || Instant::now()+job.preset.limited(limit).period()/3 < next_due {
@@ -523,8 +567,8 @@ pub async fn capture(mut links: Links, app: &App, id: u32) -> Result<()> {
         }
         if busy.is_none() {
             if let Some(job) = pending.take() {
-                let limit = app.room.lock().unwrap().preset;
-                let period = job.preset.limited(limit).period();
+                let profile = app.room.lock().unwrap().profile;
+                let period = job.preset.limited(profile.limit).period();
                 // Allow one frame of jitter at high rates without accumulating a backlog.
                 let slack = if period < Duration::from_millis(16) {
                     period
@@ -554,7 +598,7 @@ pub async fn capture(mut links: Links, app: &App, id: u32) -> Result<()> {
                         });
                         source
                     };
-                    jobs.send(Some((job, source, limit)))
+                    jobs.send(Some((job, source, profile)))
                         .await
                         .map_err(|_| anyhow!("无法提交采集请求"))?;
                     busy = Some(authorized);
@@ -764,6 +808,13 @@ pub async fn render(mut links: Links, app: &App) -> Result<()> {
                     continue;
                 }
                 if data==STATS {reporting=true;continue;}
+                if data.starts_with(GAME_MODE) {
+                    if data.len()==18 && data[9..17]==epoch.to_le_bytes() && data[17]<=1
+                        && active.is_some_and(|(route,_,_)|route==i) {
+                        app.preferences.lock().unwrap().follow_game(data[17]==1);
+                    }
+                    continue;
+                }
                 if data.starts_with(FPS_LIMIT) {
                     if data.len()==18 && data[9..17]==epoch.to_le_bytes() && RATES.contains(&data[17])
                         && active.is_some_and(|(route,_,_)|route==i) {
@@ -865,8 +916,8 @@ pub async fn render(mut links: Links, app: &App) -> Result<()> {
                     if prefs.screen != 0 {request.push(prefs.screen);}
                     if links.send(i,&request).await {inflight+=1;}
                 }
-                *app.stats.lock().unwrap()=format!("{} {} {} {} {} {:.1} {:.2} {} {} {:.1} {host_fps}",
-                    available,i,prefs.preset.quality(),timing[0].display(),timing[1].display(),meter.fps,meter.mbps,meter.width,meter.height,meter.decode_ms);
+                *app.stats.lock().unwrap()=format!("{} {} {} {} {} {:.1} {:.2} {} {} {:.1} {host_fps} {}",
+                    available,i,prefs.preset.quality(),timing[0].display(),timing[1].display(),meter.fps,meter.mbps,meter.width,meter.height,meter.decode_ms,prefs.preset.fps());
             }
         }
     }
@@ -913,6 +964,27 @@ mod tests {
     }
 
     #[test]
+    fn game_mode_tracks_default_viewers_and_respects_manual_limits() {
+        let game = ShareProfile::new(Preset::new(1, 24).unwrap(), true);
+        let mut viewer = Preferences::default();
+        viewer.follow_game(true);
+        assert_eq!(viewer.preset, Preset::new(2, 90).unwrap());
+        assert_eq!(
+            Preset::new(4, 144).unwrap().limited(game.limit),
+            viewer.preset
+        );
+        viewer.choose(viewer.preset);
+        viewer.follow_game(false);
+        assert_eq!(viewer.preset, Preset::new(2, 30).unwrap());
+        let mobile = Preset::new(1, 60).unwrap();
+        viewer.choose(mobile);
+        viewer.follow_game(true);
+        assert_eq!(viewer.preset.limited(game.limit), mobile);
+        viewer.follow_game(false);
+        assert_eq!(viewer.preset, mobile);
+    }
+
+    #[test]
     fn pause_replaces_old_pixels_and_resume_decodes_a_fresh_keyframe() -> Result<()> {
         let job = Request {
             route: 0,
@@ -943,15 +1015,19 @@ mod tests {
     #[test]
     #[ignore = "requires NVIDIA NVENC and an unlocked Windows desktop"]
     fn nvenc_produces_independently_decodable_keyframes() -> Result<()> {
-        let preset = Preset::new(1, 60).unwrap();
-        let mut capture = Capture::new(preset, crate::gdi::primary())?;
-        for key in [false, true] {
-            let mut data = Vec::new();
-            let codec = capture.encode_into(preset, key, &mut data)?;
-            assert!(matches!(codec, "gpu" | "nvenc"));
-            let mut decoder = Decoder::new()?;
-            let decoded = decoder.decode(&data)?.context("missing keyframe")?;
-            assert_eq!(decoded.dimensions(), capture.screen.size);
+        for (preset, game) in [
+            (Preset::new(1, 60).unwrap(), false),
+            (Preset::new(2, 90).unwrap(), true),
+        ] {
+            let mut capture = Capture::new(preset, crate::gdi::primary(), game)?;
+            for key in [false, true] {
+                let mut data = Vec::new();
+                let codec = capture.encode_into(preset, key, &mut data)?;
+                assert!(matches!(codec, "gpu" | "nvenc"));
+                let mut decoder = Decoder::new()?;
+                let decoded = decoder.decode(&data)?.context("missing keyframe")?;
+                assert_eq!(decoded.dimensions(), capture.screen.size);
+            }
         }
         Ok(())
     }

@@ -45,18 +45,26 @@ struct Desktop {
     }
   }
 
-  bool copy(ID3D11Texture2D* target, bool& ready, bool& changed) {
+  bool acquire(bool ready, unsigned wait, ComPtr<ID3D11Texture2D>& frame) {
     DXGI_OUTDUPL_FRAME_INFO info{};
     ComPtr<IDXGIResource> resource;
-    HRESULT hr = output->AcquireNextFrame(ready ? 0 : 150, &info, &resource);
-    changed = SUCCEEDED(hr);
-    if (!changed) return ready && hr == DXGI_ERROR_WAIT_TIMEOUT;
-    ComPtr<ID3D11Texture2D> frame;
-    hr = resource.As(&frame);
-    if (SUCCEEDED(hr)) context->CopyResource(target, frame.Get());
+    HRESULT hr = output->AcquireNextFrame(ready ? wait : 150, &info, &resource);
+    if (FAILED(hr)) return ready && hr == DXGI_ERROR_WAIT_TIMEOUT;
+    if (SUCCEEDED(resource.As(&frame))) return true;
     output->ReleaseFrame();
-    ready = SUCCEEDED(hr);
-    return ready;
+    return false;
+  }
+
+  bool copy(ID3D11Texture2D* target, bool& ready, bool& changed) {
+    ComPtr<ID3D11Texture2D> frame;
+    if (!acquire(ready, 0, frame)) return false;
+    changed = frame != nullptr;
+    if (changed) {
+      context->CopyResource(target, frame.Get());
+      output->ReleaseFrame();
+      ready = true;
+    }
+    return true;
   }
 
   bool read(uint8_t* dest) {
@@ -104,6 +112,15 @@ ID3D11Device* desktop_device(Desktop* desktop, unsigned& width, unsigned& height
   width = desktop->source_width;
   height = desktop->source_height;
   return desktop->device.Get();
+}
+
+bool desktop_acquire(Desktop* desktop, bool ready, ComPtr<ID3D11Texture2D>& frame) {
+  // Wait at most half a 90 Hz interval for a fresh presentation.
+  return desktop->acquire(ready, 5, frame);
+}
+
+void desktop_release(Desktop* desktop) {
+  desktop->output->ReleaseFrame();
 }
 
 bool desktop_copy(Desktop* desktop, ID3D11Texture2D* texture, bool& ready) {
