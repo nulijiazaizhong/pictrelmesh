@@ -9,6 +9,18 @@ class Engine {
   late final _start = _lib.lookupFunction<
       Void Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>),
       void Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>)>('mesh_start');
+  late final _addNode = _lib.lookupFunction<
+      Void Function(Int32, Pointer<Utf8>, Pointer<Utf8>, Int32),
+      void Function(int, Pointer<Utf8>, Pointer<Utf8>, int)>('mesh_add_node');
+  void addNode(int index, String address, String key, bool initial) =>
+      using((arena) {
+        _addNode(index, address.toNativeUtf8(allocator: arena),
+            key.toNativeUtf8(allocator: arena), initial ? 1 : 0);
+      });
+  late final switchNode =
+      _lib.lookupFunction<Int32 Function(Int32), int Function(int)>(
+          'mesh_switch_node');
+  String nodeStatus() => utf8.decode(_buf.asTypedList(_poll(_buf, 4096, 3)));
   late final decide = _lib
       .lookupFunction<Void Function(Int32), void Function(int)>('mesh_decide');
   late final preferences = _lib.lookupFunction<

@@ -1,4 +1,5 @@
 mod gdi;
+mod nodes;
 mod session;
 mod video;
 use anyhow::{Context, Result};
@@ -14,6 +15,7 @@ struct App {
     frame: Mutex<Option<Arc<Vec<u8>>>>,
     stats: Mutex<String>,
     preferences: Mutex<video::Preferences>,
+    nodes: Mutex<nodes::Nodes>,
     decision: Mutex<Option<oneshot::Sender<bool>>>,
     stop: Notify,
 }
@@ -90,10 +92,11 @@ pub extern "C" fn mesh_preferences(route: i32, quality: i32, fps: i32) {
         return;
     };
     if let Some(app) = INSTANCE.lock().unwrap().as_ref() {
-        *app.preferences.lock().unwrap() = video::Preferences {
-            route: route as usize,
-            preset,
-        };
+        let mut prefs = app.preferences.lock().unwrap();
+        if !app.nodes.lock().unwrap().switching() {
+            prefs.route = route as usize;
+        }
+        prefs.preset = preset;
     }
 }
 
@@ -150,7 +153,9 @@ unsafe extern "C" fn mesh_poll(output: *mut u8, cap: usize, video: i32) -> usize
         std::ptr::copy_nonoverlapping(data.as_ptr(), output, data.len());
         data.len()
     };
-    if video == 2 {
+    if video == 3 {
+        copy(app.nodes.lock().unwrap().status().as_bytes())
+    } else if video == 2 {
         copy(app.stats.lock().unwrap().as_bytes())
     } else if video == 1 {
         app.frame

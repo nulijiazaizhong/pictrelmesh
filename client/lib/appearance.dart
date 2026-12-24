@@ -9,19 +9,33 @@ ThemeData clientTheme(Brightness brightness) {
   final dark = brightness == Brightness.dark;
   final colors =
       ColorScheme.fromSeed(seedColor: _green, brightness: brightness).copyWith(
-    primary: dark ? const Color(0xff82e3c5) : _green,
-    onPrimary: dark ? const Color(0xff00382e) : Colors.white,
-    surface: dark ? const Color(0xff182522) : Colors.white,
-    onSurface: dark ? const Color(0xffe6f1ed) : const Color(0xff142e2b),
-    onSurfaceVariant: dark ? const Color(0xffb4c9c2) : const Color(0xff526765),
+    primary: dark ? const Color(0xff9af2d0) : _green,
+    onPrimary: dark ? Colors.black : Colors.white,
+    surfaceTint: dark ? Colors.transparent : null,
+    surfaceContainerLow: dark ? const Color(0xff080808) : null,
+    surfaceContainerHigh: dark ? const Color(0xff101010) : null,
+    surfaceContainerLowest: dark ? Colors.black : null,
+    secondaryContainer: dark ? const Color(0xff202020) : null,
+    onSecondaryContainer: dark ? Colors.white : null,
+    outlineVariant: dark ? const Color(0xff343434) : null,
+    surface: dark ? const Color(0xff000000) : Colors.white,
+    surfaceContainer: dark ? const Color(0xff080808) : const Color(0xfff2f7f5),
+    surfaceContainerHighest:
+        dark ? const Color(0xff151515) : const Color(0xffe5eeeb),
+    onSurface: dark ? const Color(0xfff5f5f5) : const Color(0xff142e2b),
+    onSurfaceVariant: dark ? const Color(0xffbdbdbd) : const Color(0xff526765),
+    outline: dark ? const Color(0xff686868) : const Color(0xff758d86),
     error: dark ? const Color(0xffffb4ab) : const Color(0xffb02d35),
   );
   return ThemeData(
     useMaterial3: true,
     fontFamily: 'Microsoft YaHei UI',
     colorScheme: colors,
-    scaffoldBackgroundColor:
-        dark ? const Color(0xff0e1715) : const Color(0xfff7faf9),
+    scaffoldBackgroundColor: dark ? Colors.black : const Color(0xfff7faf9),
+    dialogTheme: DialogTheme(
+        backgroundColor: dark ? const Color(0xff080808) : Colors.white),
+    popupMenuTheme: PopupMenuThemeData(
+        color: dark ? const Color(0xff101010) : Colors.white),
     filledButtonTheme: FilledButtonThemeData(
       style: FilledButton.styleFrom(
         minimumSize: const Size(128, 48),
@@ -30,7 +44,7 @@ ThemeData clientTheme(Brightness brightness) {
     ),
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
-      fillColor: colors.surface,
+      fillColor: dark ? const Color(0xff080808) : colors.surface,
       border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
     ),
   );

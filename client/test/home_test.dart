@@ -31,13 +31,21 @@ void main() {
       await tester.tap(settings);
       await tester.pumpAndSettle();
     }
-    final host = find.byType(TextField).first;
+    await tester.enterText(
+        find.byWidgetPredicate((widget) =>
+            widget is TextField && widget.decoration?.labelText == '服务器名称'),
+        '测试服务器');
+    final host = find.byWidgetPredicate((widget) =>
+        widget is TextField && widget.decoration?.labelText == '服务器地址');
     await tester.enterText(host, 'localhost:65535');
     await tester.tap(find.text('保存设置'));
     await tester.pumpAndSettle();
     expect(find.textContaining('65534'), findsOneWidget);
     await tester.enterText(host, 'localhost:21116');
-    await tester.enterText(find.byType(TextField).last, 'bad');
+    await tester.enterText(
+        find.byWidgetPredicate((widget) =>
+            widget is TextField && widget.decoration?.labelText == '服务器公钥'),
+        'bad');
     await tester.tap(find.text('保存设置'));
     await tester.pumpAndSettle();
     expect(find.textContaining('完整公钥'), findsOneWidget);
@@ -59,9 +67,19 @@ void main() {
 
     await tester.pumpWidget(PictrelMesh(directory));
     expect(brightness(), Brightness.light);
-    await tester.enterText(find.byType(TextField).first, 'host.example.com');
+    await tester.enterText(
+        find.byWidgetPredicate((widget) =>
+            widget is TextField && widget.decoration?.labelText == '服务器地址'),
+        'host.example.com');
+    await tester.enterText(
+        find.byWidgetPredicate((widget) =>
+            widget is TextField && widget.decoration?.labelText == '服务器名称'),
+        '测试服务器');
     await select('深色模式');
     expect(brightness(), Brightness.dark);
+    final theme = Theme.of(tester.element(find.byType(Scaffold).first));
+    expect(theme.scaffoldBackgroundColor, Colors.black);
+    expect(theme.colorScheme.surface, Colors.black);
     expect(find.text('host.example.com'), findsOneWidget);
     expect(titleModes.last, 'dark');
     expect(File.fromUri(directory.uri.resolve('server.json')).existsSync(),

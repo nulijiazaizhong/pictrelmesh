@@ -17,7 +17,7 @@ use tokio::{
 
 const WAIT: Duration = Duration::from_secs(6);
 
-struct Endpoint {
+pub(crate) struct Endpoint {
     server: SocketAddr,
     pk: Public,
     sk: Secret,
@@ -48,23 +48,52 @@ async fn nat(addr: SocketAddr) -> Result<bool> {
 }
 
 impl Endpoint {
-    async fn invite(&self, app: &App) -> Result<Msg> {
+    pub(crate) async fn resolve(hostname: &str, port: u16, pk: Public) -> Result<Self> {
+        let server = timeout(WAIT, lookup_host((hostname, port)))
+            .await
+            .context("域名解析超时")?
+            .context("域名解析失败")?
+            .find(SocketAddr::is_ipv4)
+            .context("请使用 IPv4 地址或对应域名")?;
+        Ok(Self {
+            server,
+            pk,
+            sk: box_::gen_keypair().1,
+        })
+    }
+
+    pub(crate) async fn registration(&self) -> Result<(UdpSocket, Msg)> {
         let udp = UdpSocket::bind("0.0.0.0:0").await?;
         udp.connect(self.server).await?;
         let mut reg = message(Kind::RegisterPk(Default::default()));
         reg.share_id = (100_000_000 + randombytes_uniform(900_000_000)).to_string();
+        Ok((udp, reg))
+    }
+
+    pub(crate) async fn register(&self, udp: &UdpSocket, reg: &mut Msg) -> Result<()> {
+        reg.challenge = token();
+        udp.send(&packet(&seal(reg, &self.pk, &self.sk)?)?).await?;
+        Ok(())
+    }
+
+    pub(crate) async fn receive(&self, udp: &UdpSocket) -> Result<Msg> {
+        let mut buf = [0; 2048];
+        let n = udp.recv(&mut buf).await?;
+        Ok(open(parse(&buf[..n])?, &self.sk, Some(self.pk))?.1)
+    }
+
+    async fn invite(&self, app: &App) -> Result<Msg> {
+        let (udp, mut reg) = self.registration().await?;
         let mut last = Instant::now();
         let mut tick = tokio::time::interval(Duration::from_secs(3));
-        let mut buf = [0; 2048];
         loop {
             tokio::select! {
                 _=tick.tick()=>{
                     ensure!(last.elapsed()<Duration::from_secs(9),"注册失败，请检查服务器公钥和 UDP 端口");
-                    reg.challenge=token();
-                    udp.send(&packet(&seal(&reg,&self.pk,&self.sk)?)?).await?;
+                    self.register(&udp,&mut reg).await?;
                 }
-                n=udp.recv(&mut buf)=>{
-                    let (_,msg)=open(parse(&buf[..n?])?,&self.sk,Some(self.pk))?;
+                result=self.receive(&udp)=>{
+                    let msg=result?;
                     if msg.share_id!=reg.share_id {continue;}
                     if msg.has_register_peer_response() && msg.challenge==reg.challenge {
                         last=Instant::now();
@@ -78,7 +107,23 @@ impl Endpoint {
         }
     }
 
-    async fn relay(&self, session: &[u8]) -> Result<Wire> {
+    pub(crate) async fn negotiate(&self, mut req: Msg) -> Result<Msg> {
+        let mut channel = wire(TcpStream::connect(self.server).await?)?;
+        req.challenge = token();
+        req.force_relay = true;
+        send(&mut channel, &seal(&req, &self.pk, &self.sk)?).await?;
+        let (_, reply) = open(recv(&mut channel).await?, &self.sk, Some(self.pk))?;
+        ensure!(
+            reply.has_punch_hole_response()
+                && reply.challenge == req.challenge
+                && reply.session.len() == 24
+                && (req.session.is_empty() || req.session == reply.session),
+            "节点配对失败"
+        );
+        Ok(reply)
+    }
+
+    pub(crate) async fn relay(&self, session: &[u8]) -> Result<Wire> {
         let target = SocketAddr::new(self.server.ip(), self.server.port() + 1);
         let mut w = wire(TcpStream::connect(target).await?)?;
         let mut req = message(Kind::RequestRelay(Default::default()));
@@ -121,17 +166,8 @@ pub async fn run(app: &App, server: &str, key: &str, id: &str) -> Result<()> {
     );
     let pk = Public::from_slice(&STANDARD.decode(key).context("公钥格式错误")?)
         .context("公钥长度错误")?;
-    let addr = timeout(WAIT, lookup_host((hostname, port)))
-        .await
-        .context("域名解析超时")?
-        .context("域名解析失败")?
-        .find(SocketAddr::is_ipv4)
-        .context("请使用 IPv4 地址或对应域名")?;
-    let ep = Endpoint {
-        server: addr,
-        pk,
-        sk: box_::gen_keypair().1,
-    };
+    let ep = Endpoint::resolve(hostname, port, pk).await?;
+    let addr = ep.server;
     let host = id.is_empty();
     let symmetric = matches!(
         timeout(Duration::from_secs(2), nat(addr)).await,

@@ -1,4 +1,8 @@
-use crate::{gdi::Capturer, App};
+use crate::{
+    gdi::Capturer,
+    nodes::{self, Event, Switch},
+    App,
+};
 use anyhow::{anyhow, ensure, Context, Result};
 use futures_util::{SinkExt, StreamExt};
 use mesh_protocol::Wire;
@@ -146,36 +150,69 @@ struct Link {
     sent: u64,
     received: u64,
     last: Instant,
-}
-
-pub struct Links {
-    paths: [Option<Link>; 2],
     rx: Key,
     tx: Key,
 }
 
-impl Links {
-    pub fn new(paths: [Option<Wire>; 2], (rx, tx): (SessionKey, SessionKey), host: bool) -> Self {
-        let paths = paths.map(|path| {
-            path.map(|mut wire| {
-                wire.codec_mut().set_max_packet_length(if host {
-                    9 + secretbox::MACBYTES
-                } else {
-                    16 * 1024 * 1024
-                });
-                Link {
-                    wire,
-                    sent: 0,
-                    received: 0,
-                    last: Instant::now(),
-                }
-            })
+impl Link {
+    fn new(mut wire: Wire, keys: &(SessionKey, SessionKey), host: bool) -> Self {
+        wire.codec_mut().set_max_packet_length(if host {
+            nodes::OFFER_SIZE + secretbox::MACBYTES
+        } else {
+            16 * 1024 * 1024
         });
+        let (rx, tx) = keys;
         Self {
-            paths,
+            wire,
+            sent: 0,
+            received: 0,
+            last: Instant::now(),
             rx: Key(rx.0),
             tx: Key(tx.0),
         }
+    }
+}
+
+const CANDIDATE: usize = 2;
+const PROBE: &[u8; 9] = b"\xffPMVERIFY";
+const COMMIT: &[u8; 9] = b"\xffPMCOMMIT";
+
+pub struct Links {
+    paths: [Option<Link>; 3],
+    auth: (SessionKey, SessionKey),
+    retiring: Option<Link>,
+    trial: Option<Instant>,
+}
+
+impl Links {
+    pub fn new(paths: [Option<Wire>; 2], keys: (SessionKey, SessionKey), host: bool) -> Self {
+        let [direct, relay] = paths.map(|p| p.map(|wire| Link::new(wire, &keys, host)));
+        Self {
+            paths: [direct, relay, None],
+            auth: keys,
+            retiring: None,
+            trial: None,
+        }
+    }
+    fn stage(&mut self, c: nodes::Candidate, host: bool) {
+        self.paths[CANDIDATE] = Some(Link::new(c.wire, &c.keys, host));
+    }
+    fn try_relay(&mut self) {
+        self.retiring = self.paths[1].take();
+        self.paths[1] = self.paths[CANDIDATE].take();
+        self.trial = Some(Instant::now());
+    }
+    fn commit(&mut self, app: &App, index: i32) {
+        self.retiring = None;
+        self.trial = None;
+        app.nodes.lock().unwrap().finish(index);
+    }
+    fn rollback(&mut self) {
+        self.paths[1] = self.retiring.take();
+        if let Some(old) = &mut self.paths[1] {
+            old.last = Instant::now();
+        }
+        self.trial = None;
     }
     fn available(&self) -> usize {
         usize::from(self.paths[0].is_some()) + 2 * usize::from(self.paths[1].is_some())
@@ -184,7 +221,7 @@ impl Links {
         let Some(link) = &mut self.paths[i] else {
             return false;
         };
-        let encrypted = secretbox::seal(data, &next_nonce(i, &mut link.sent), &self.tx);
+        let encrypted = secretbox::seal(data, &next_nonce(i.min(1), &mut link.sent), &link.tx);
         if matches!(
             timeout(Duration::from_secs(2), link.wire.send(encrypted.into())).await,
             Ok(Ok(()))
@@ -194,7 +231,7 @@ impl Links {
         self.paths[i] = None;
         false
     }
-    async fn read(link: &mut Option<Link>, i: usize, key: &Key) -> Result<Option<Vec<u8>>> {
+    async fn read(link: &mut Option<Link>, i: usize) -> Result<Option<Vec<u8>>> {
         let Some(link) = link else {
             return pending().await;
         };
@@ -202,7 +239,7 @@ impl Links {
         let Ok(Some(Ok(packet))) = timeout(limit, link.wire.next()).await else {
             return Ok(None);
         };
-        let plain = secretbox::open(&packet, &next_nonce(i, &mut link.received), key)
+        let plain = secretbox::open(&packet, &next_nonce(i.min(1), &mut link.received), &link.rx)
             .map_err(|_| anyhow!("会话数据验证失败"))?;
         ensure!(plain.len() >= 9, "会话数据不完整");
         link.last = Instant::now();
@@ -210,18 +247,29 @@ impl Links {
     }
     async fn next(&mut self) -> Result<Option<(usize, Vec<u8>)>> {
         loop {
+            if self
+                .trial
+                .is_some_and(|start| self.paths[1].is_none() || start.elapsed() >= IDLE)
+            {
+                self.rollback();
+                return Ok(Some((CANDIDATE, Vec::new())));
+            }
             if self.available() == 0 {
                 return Ok(None);
             }
-            let [direct, relay] = &mut self.paths;
+            let [direct, relay, candidate] = &mut self.paths;
             let (i, packet) = tokio::select! {
-                m=Self::read(direct,0,&self.rx)=>(0,m?),
-                m=Self::read(relay,1,&self.rx)=>(1,m?),
+                m=Self::read(direct,0)=>(0,m?),
+                m=Self::read(relay,1)=>(1,m?),
+                m=Self::read(candidate,CANDIDATE)=>(CANDIDATE,m.unwrap_or_default()),
             };
             if let Some(data) = packet {
                 return Ok(Some((i, data)));
             }
             self.paths[i] = None;
+            if i == CANDIDATE {
+                return Ok(Some((i, Vec::new())));
+            }
         }
     }
 }
@@ -313,15 +361,49 @@ pub async fn capture(mut links: Links, app: &App) -> Result<()> {
     let mut pending: Option<Request> = None;
     let mut busy = false;
     let mut next_due = Instant::now();
+    let mut switch = Switch::default();
     loop {
         tokio::select! {
+            result=switch.tasks.join_next(),if !switch.tasks.is_empty()=>{
+                if let Some(Ok(Ok(Event::Ready(candidate))))=result {
+                    links.stage(candidate,true);
+                } else {
+                    app.nodes.lock().unwrap().fail("");
+                    links.send(switch.route,&switch.message(nodes::FAILED)).await;
+                }
+            }
             frame=frames.recv()=>{
                 let (job,data)=frame.context("视频编码线程已停止")??;
                 busy=false;
                 if active==Some(job) {links.send(job.route,&data).await;}
             }
             packet=links.next()=>{
-                let Some((i,request))=packet? else {return Ok(())};
+                let Some((mut i,request))=packet? else {return Ok(())};
+                if i==CANDIDATE {
+                    if request.is_empty() {app.nodes.lock().unwrap().fail("");continue;}
+                    if request==PROBE {
+                        if !links.send(i,PROBE).await {app.nodes.lock().unwrap().fail("");}
+                        continue;
+                    }
+                    if request[0]==PING {links.send(i,&request).await; continue;}
+                    ensure!(request.len()==9 && active.is_none_or(|r|number(&request)>r.epoch),"无效切换请求");
+                    links.try_relay();
+                    i=1;
+                }
+                if i==1 && request==COMMIT && links.trial.is_some() {
+                    links.commit(app,switch.index);
+                    continue;
+                }
+                if request==nodes::CAPABILITY {links.send(i,nodes::SUPPORTED).await;continue;}
+                if request[0]==nodes::OFFER && request.len()==nodes::OFFER_SIZE {
+                    if links.trial.is_some() || links.paths[CANDIDATE].is_some() || !switch.accept(app,i,&request,links.auth.clone()) {
+                        let mut rejected=vec![nodes::FAILED];
+                        rejected.extend(&request[1..25]);
+                        rejected.push(1);
+                        links.send(i,&rejected).await;
+                    }
+                    continue;
+                }
                 ensure!(request.len()==9,"会话只允许观看");
                 if request[0]==PING {links.send(i,&request).await; continue;}
                 let job=Request{route:i,preset:Preset::parse(request[0])?,epoch:number(&request)};
@@ -454,22 +536,77 @@ pub async fn render(mut links: Links, app: &App) -> Result<()> {
     let mut inflight = 0;
     let mut active = None;
     let mut meter = Meter::default();
+    let mut switch = Switch::default();
+    let mut checked = false;
+    let mut previous_route = 0;
     loop {
+        let switching_trial = links.trial.is_some();
         tokio::select! {
+            result=switch.tasks.join_next(),if !switch.tasks.is_empty()=>{
+                match result {
+                    Some(Ok(Ok(Event::Registered(ep,udp,offer))))=>{
+                        let route=app.preferences.lock().unwrap().select(links.available())?;
+                        if links.send(route,&offer).await {
+                            switch.wait_for_peer(ep,udp,&offer,links.auth.clone());
+                        } else {app.nodes.lock().unwrap().fail("原线路已断开，请重试");}
+                    }
+                    Some(Ok(Ok(Event::Ready(candidate))))=>{
+                        links.stage(candidate,false);
+                        if !links.send(CANDIDATE,PROBE).await {app.nodes.lock().unwrap().fail("新节点验证失败");}
+                    }
+                    _=>app.nodes.lock().unwrap().fail("节点连接失败，请检查两端网络及公钥"),
+                }
+            }
             packet=links.next()=>{
                 let Some((i,data))=packet? else {return Ok(())};
+                if i==CANDIDATE {
+                    if data==PROBE {
+                        previous_route=app.preferences.lock().unwrap().route;
+                        app.preferences.lock().unwrap().route=2;
+                        links.try_relay();
+                        // Invalidate replies still arriving on the old direct path before the next tick.
+                        epoch+=1;
+                        active=None;
+                        timing[1]=PathTiming::default();
+                        tick.reset_immediately();
+                    } else {
+                        links.paths[CANDIDATE]=None;
+                        if active.is_some() && switching_trial {
+                            app.preferences.lock().unwrap().route=previous_route;
+                            epoch+=1;
+                            active=None;
+                            timing[1]=PathTiming::default();
+                            tick.reset_immediately();
+                        }
+                        app.nodes.lock().unwrap().fail("新节点无响应，已保留原线路");
+                    }
+                    continue;
+                }
+                if data==nodes::SUPPORTED {app.nodes.lock().unwrap().supported=true;continue;}
+                if data[0]==nodes::FAILED && data.get(1..25)==Some(switch.tag.as_slice()) && !switch.tasks.is_empty() {
+                    switch.tasks=Default::default();
+                    let reason=if data.get(25)==Some(&1) {"分享端未配置相同节点，请核对地址和公钥"} else {"分享端连接目标节点失败"};
+                    app.nodes.lock().unwrap().fail(reason);
+                    continue;
+                }
                 if data[0]==PING {
                     timing[i].reply(number(&data),start.elapsed().as_micros() as u64);
                 } else if number(&data)==epoch {
                     ensure!(active==Some((i,data[0])) && inflight>0,"无效画面");
                     inflight-=1;
                     meter.display(app,&mut decoder,&data[9..])?;
+                    if switching_trial && i==1 && meter.width>0 && links.send(1,COMMIT).await {
+                        links.commit(app,switch.index);
+                    }
                 }
             }
             _=tick.tick()=>{
                 let available=links.available();
+                if switching_trial && available & 2 == 0 {continue;}
                 let prefs=*app.preferences.lock().unwrap();
                 let i=prefs.select(available)?;
+                if !checked {checked=links.send(i,nodes::CAPABILITY).await;}
+                switch.start(app);
                 let changed=active!=Some((i,prefs.preset.0));
                 if changed {
                     tick=frame_clock(prefs.preset);

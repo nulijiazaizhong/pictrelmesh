@@ -8,6 +8,22 @@ import 'appearance.dart';
 import 'engine.dart';
 import 'stream_panel.dart';
 
+class ServerProfile {
+  const ServerProfile(
+      {required this.name, required this.host, required this.key});
+  final String name, host, key;
+
+  Map<String, String> toJson() => {'name': name, 'host': host, 'key': key};
+  factory ServerProfile.fromJson(Map<String, dynamic> json) {
+    final name = (json['name'] as String?)?.trim() ?? '';
+    final host = (json['host'] as String).trim();
+    final key = (json['key'] as String).trim();
+    if (host.isEmpty || key.isEmpty) throw const FormatException();
+    return ServerProfile(
+        name: name.isEmpty ? '默认服务器' : name, host: host, key: key);
+  }
+}
+
 void main() => runApp(
     PictrelMesh(Directory('${Platform.environment['APPDATA']}\\PictrelMesh')));
 
@@ -70,14 +86,25 @@ class Home extends StatefulWidget {
 
 class _HomeState extends State<Home> {
   final engine = Engine();
-  final host = TextEditingController(),
+  final name = TextEditingController(),
+      host = TextEditingController(),
       key = TextEditingController(),
       id = TextEditingController();
   File get config => widget.config;
+  List<ServerProfile> profiles = [];
+  int selectedProfile = 0;
+  int sessionNode = 0;
+  int? switchingTo;
+  bool canSwitch = false;
+  String nodeState = '';
+  int? editingProfile;
+  ServerProfile? get selected =>
+      profiles.isEmpty ? null : profiles[selectedProfile];
+  String get savedHost => selected?.host ?? '';
   ColorScheme get colors => Theme.of(context).colorScheme;
   Color get muted => colors.onSurfaceVariant;
   final zoom = TransformationController();
-  String state = 'home', detail = '', error = '', savedHost = '', savedKey = '';
+  String state = 'home', detail = '', error = '';
   bool watching = false, full = false;
   int generation = 0;
   bool showPanel = true;
@@ -94,24 +121,73 @@ class _HomeState extends State<Home> {
       try {
         final values =
             jsonDecode(config.readAsStringSync()) as Map<String, dynamic>;
-        savedHost = values['host'] as String;
-        savedKey = values['key'] as String;
-      } catch (e) {
-        error = '读取配置失败，请重新设置服务器';
-        savedHost = '';
+        final stored = values['profiles'];
+        if (stored is List) {
+          final loaded = stored
+              .cast<Map<String, dynamic>>()
+              .map(ServerProfile.fromJson)
+              .toList();
+          if (loaded.isNotEmpty) {
+            selectedProfile =
+                (values['selected'] as int? ?? 0).clamp(0, loaded.length - 1);
+          }
+          profiles = loaded;
+        } else {
+          profiles = [ServerProfile.fromJson(values)];
+        }
+      } catch (_) {
+        error = '读取服务器配置失败，请重新设置';
       }
     }
-    if (savedHost.isEmpty) settings();
+    if (profiles.isEmpty) state = 'settings';
   }
 
-  void settings() {
-    host.text = savedHost;
-    key.text = savedKey;
-    state = 'settings';
+  void openPage(String page) => setState(() {
+        state = page;
+        error = '';
+      });
+
+  void editProfile([int? index]) {
+    editingProfile = index;
+    final profile = index == null ? null : profiles[index];
+    name.text = profile?.name ?? '';
+    host.text = profile?.host ?? '';
+    key.text = profile?.key ?? '';
+    openPage('settings');
   }
 
-  Future<void> save() async {
+  void store(List<ServerProfile> next, int index, {String page = 'home'}) {
+    try {
+      config.parent.createSync(recursive: true);
+      final tmp = File('${config.path}.$pid.tmp');
+      tmp.writeAsStringSync(jsonEncode({'selected': index, 'profiles': next}),
+          flush: true);
+      tmp.renameSync(config.path);
+    } on FileSystemException {
+      setState(() => error = '无法写入设置，请检查应用数据目录权限');
+      return;
+    }
+    if (next.isEmpty ||
+        selected?.host != next[index].host ||
+        selected?.key != next[index].key) {
+      id.clear();
+    }
+    profiles = next;
+    selectedProfile = index;
+    if (next.isEmpty) {
+      editProfile();
+    } else {
+      openPage(page);
+    }
+  }
+
+  void save() {
+    final profileName = name.text.trim();
     final h = host.text.trim(), k = key.text.trim();
+    if (profileName.isEmpty) {
+      setState(() => error = '请输入服务器名称');
+      return;
+    }
     final parts = h.split(':');
     final port = parts.length == 1 ? 21116 : int.tryParse(parts.last) ?? 0;
     if (parts.length > 2 ||
@@ -121,27 +197,254 @@ class _HomeState extends State<Home> {
       setState(() => error = '请输入域名或 IPv4 地址，可附加 1 至 65534 的端口');
       return;
     }
+    final String publicKey;
     try {
-      if (base64Decode(k).length != 32) throw const FormatException();
+      final bytes = base64Decode(k);
+      if (bytes.length != 32) throw const FormatException();
+      publicKey = base64Encode(bytes);
     } on FormatException {
       setState(() => error = '请复制服务器日志中 Public key 后面的完整公钥');
       return;
     }
-    try {
-      config.parent.createSync(recursive: true);
-      final tmp = File('${config.path}.$pid.tmp');
-      tmp.writeAsStringSync(jsonEncode({'host': h, 'key': k}), flush: true);
-      tmp.renameSync(config.path);
-      setState(() {
-        savedHost = h;
-        savedKey = k;
-        state = 'home';
-        error = '';
-      });
-    } on FileSystemException {
-      setState(() => error = '无法写入设置，请检查应用数据目录权限');
+    if (profiles.asMap().entries.any((e) =>
+        e.key != editingProfile &&
+        e.value.name.toLowerCase() == profileName.toLowerCase())) {
+      setState(() => error = '已有同名服务器，请换一个名称');
+      return;
+    }
+    final profile = ServerProfile(name: profileName, host: h, key: publicKey);
+    final next = [...profiles];
+    if (editingProfile == null) {
+      next.add(profile);
+      store(next, next.length - 1);
+    } else {
+      next[editingProfile!] = profile;
+      store(next, selectedProfile, page: 'profiles');
     }
   }
+
+  Future<void> _deleteProfile(int index) async {
+    final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+              title: const Text('删除服务器配置？'),
+              content: Text('将删除“${profiles[index].name}”的本地配置。'),
+              actions: [
+                TextButton(
+                    onPressed: () => Navigator.pop(context, false),
+                    child: const Text('取消')),
+                FilledButton(
+                    onPressed: () => Navigator.pop(context, true),
+                    child: const Text('删除'))
+              ],
+            ));
+    if (!mounted || confirmed != true) return;
+    final next = [...profiles]..removeAt(index);
+    final current = next.indexOf(selected!);
+    store(next, current < 0 ? 0 : current, page: 'profiles');
+  }
+
+  Widget serverSelector(ServerProfile server, {bool live = false}) {
+    final current = live ? sessionNode : selectedProfile;
+    final switching = live && switchingTo != null;
+    final direct = detail == 'direct';
+    final session = generation;
+    final label = switching
+        ? '正在切换到 ${profiles[switchingTo!].name}'
+        : direct
+            ? '直连 · 选择中转节点'
+            : '中转 · ${server.name}';
+    return PopupMenuButton<int>(
+      enabled: !switching,
+      tooltip: live ? '切换中转节点' : '切换服务器',
+      constraints: const BoxConstraints.tightFor(width: 320),
+      onSelected: (index) {
+        if (session != generation) return;
+        if (live) {
+          if (state == 'viewing') changeNode(index);
+          return;
+        }
+        if (state != 'home') return;
+        if (index == -1) {
+          editProfile();
+        } else if (index != selectedProfile) {
+          store(profiles, index);
+        }
+      },
+      itemBuilder: (context) => [
+        if (live)
+          PopupMenuItem<int>(
+              enabled: false,
+              child: Text(
+                  !canSwitch
+                      ? '切换地区需要双方使用 0.4.0 或更新版本'
+                      : profiles.length == 1
+                          ? '双方需先在首页保存其他地区的服务器'
+                          : '切换中转节点 · 仅本次观看',
+                  style: TextStyle(color: muted, fontSize: 13))),
+        for (final (index, profile) in profiles.indexed)
+          PopupMenuItem<int>(
+            value: index,
+            enabled: !live ||
+                canSwitch ||
+                (index == current &&
+                    StreamStats.parse(metrics)?.has(1) == true),
+            height: 60,
+            child: Semantics(
+              selected: index == current && (!live || !direct),
+              child: Row(children: [
+                Icon(
+                    index == current && (!live || !direct)
+                        ? Icons.check
+                        : Icons.dns_outlined,
+                    color: index == current && (!live || !direct)
+                        ? colors.primary
+                        : muted,
+                    size: 19),
+                const SizedBox(width: 12),
+                Expanded(
+                    child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(profile.name,
+                        maxLines: 1, overflow: TextOverflow.ellipsis),
+                    Text(profile.host,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 12, color: muted)),
+                  ],
+                )),
+              ]),
+            ),
+          ),
+        if (!live) const PopupMenuDivider(),
+        if (!live)
+          const PopupMenuItem<int>(
+              value: -1,
+              child: Row(children: [
+                Icon(Icons.add, size: 19),
+                SizedBox(width: 12),
+                Text('添加服务器'),
+              ])),
+      ],
+      child: Padding(
+        padding: EdgeInsets.symmetric(horizontal: live ? 4 : 12, vertical: 12),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          if (switching)
+            const SizedBox.square(
+                dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))
+          else
+            Icon(live ? Icons.public : Icons.dns_outlined,
+                color: colors.primary, size: 18),
+          const SizedBox(width: 8),
+          Flexible(
+              child: Text(live ? label : '${server.name} · ${server.host}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: colors.onSurface, fontSize: 13))),
+          const SizedBox(width: 6),
+          Icon(Icons.expand_more, size: 18, color: colors.primary),
+        ]),
+      ),
+    );
+  }
+
+  void changeNode(int index) {
+    if (switchingTo != null) return;
+    if (index == sessionNode && StreamStats.parse(metrics)?.has(1) == true) {
+      engine.preferences(2, quality, targetFps);
+      setState(() => preferredRoute = 2);
+      return;
+    }
+    if (engine.switchNode(index) == 1) {
+      setState(() {
+        switchingTo = index;
+        nodeState = '';
+      });
+    } else {
+      nodeNotice('当前无法切换节点，请确认双端版本和节点配置');
+    }
+  }
+
+  void nodeNotice(String text) {
+    ScaffoldMessenger.of(context)
+      ..removeCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+          content: Text(text),
+          behavior: SnackBarBehavior.floating,
+          margin: const EdgeInsets.fromLTRB(16, 0, 16, 62),
+          duration: const Duration(seconds: 3)));
+  }
+
+  void updateNode(String value, bool viewer) {
+    final parts = value.split(' ');
+    if (parts.length < 3) return;
+    final current = int.tryParse(parts[0]);
+    final target = int.tryParse(parts[1]);
+    if (current == null ||
+        target == null ||
+        current < 0 ||
+        current >= profiles.length ||
+        target >= profiles.length) return;
+    final message = parts.skip(3).join(' ');
+    if (viewer &&
+        target < 0 &&
+        (switchingTo != null || current != sessionNode || message.isNotEmpty)) {
+      if (message.isNotEmpty) {
+        nodeNotice(message);
+      } else {
+        preferredRoute = 2;
+        nodeNotice('已切换到 ${profiles[current].name}');
+      }
+    }
+    sessionNode = current;
+    switchingTo = target < 0 ? null : target;
+    canSwitch = parts[2] == '1';
+    nodeState = value;
+  }
+
+  Widget profileList() =>
+      Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Row(children: [
+          TextButton.icon(
+              onPressed: () => openPage('home'),
+              icon: const Icon(Icons.arrow_back, size: 18),
+              label: const Text('返回')),
+          const Spacer(),
+          TextButton.icon(
+              onPressed: () => editProfile(),
+              icon: const Icon(Icons.add, size: 18),
+              label: const Text('添加服务器'))
+        ]),
+        const SizedBox(height: 14),
+        heading('中转服务器', '点击名称切换服务器。分享者和观看者需选择相同的地址和公钥。'),
+        for (var i = 0; i < profiles.length; i++) ...[
+          ListTile(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+            selected: i == selectedProfile,
+            leading: Icon(i == selectedProfile
+                ? Icons.check_circle_outline
+                : Icons.dns_outlined),
+            title: Text(profiles[i].name,
+                maxLines: 1, overflow: TextOverflow.ellipsis),
+            subtitle: Text(profiles[i].host,
+                maxLines: 1, overflow: TextOverflow.ellipsis),
+            onTap: () => store(profiles, i),
+            trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+              IconButton(
+                  tooltip: '编辑 ${profiles[i].name}',
+                  icon: const Icon(Icons.edit_outlined),
+                  onPressed: () => editProfile(i)),
+              IconButton(
+                  tooltip: '删除 ${profiles[i].name}',
+                  icon: const Icon(Icons.delete_outline),
+                  onPressed: () => _deleteProfile(i)),
+            ]),
+          ),
+          const Divider(height: 1),
+        ]
+      ]);
 
   void begin() {
     if (watching && id.text.length != 9) {
@@ -154,7 +457,15 @@ class _HomeState extends State<Home> {
     preferredRoute = 0;
     quality = 2;
     targetFps = 30;
-    engine.start(savedHost, savedKey, watching ? id.text : '');
+    final server = selected!;
+    sessionNode = selectedProfile;
+    switchingTo = null;
+    nodeState = '';
+    canSwitch = false;
+    engine.start(server.host, server.key, watching ? id.text : '');
+    for (final (i, node) in profiles.indexed) {
+      engine.addNode(i, node.host, node.key, i == selectedProfile);
+    }
     setState(() {
       state = 'connecting';
       error = '';
@@ -174,6 +485,7 @@ class _HomeState extends State<Home> {
     engine.stop();
     fullscreen(false);
     if (state == 'viewing') {
+      ScaffoldMessenger.of(context).removeCurrentSnackBar();
       unawaited(window.invokeMethod<void>('releaseTexture'));
     }
     textureId = null;
@@ -197,7 +509,13 @@ class _HomeState extends State<Home> {
     }
     final nextMetrics = phase == 'viewing' ? engine.stats() : '';
     final entering = phase == 'viewing' && state != 'viewing';
-    if (phase != state || info != detail || metrics != nextMetrics) {
+    final nodes =
+        (phase == 'viewing' || phase == 'sharing') ? engine.nodeStatus() : '';
+    if (phase != state ||
+        info != detail ||
+        metrics != nextMetrics ||
+        nodes != nodeState) {
+      if (nodes != nodeState) updateNode(nodes, phase == 'viewing');
       setState(() {
         state = phase;
         detail = info;
@@ -223,6 +541,7 @@ class _HomeState extends State<Home> {
     if (timer?.isActive ?? false) engine.stop();
     timer?.cancel();
     engine.dispose();
+    name.dispose();
     host.dispose();
     key.dispose();
     id.dispose();
@@ -239,7 +558,7 @@ class _HomeState extends State<Home> {
   void about() => showDialog<void>(
       context: context,
       builder: (context) => AlertDialog(
-              title: const Text('PictrelMesh  0.3.2'),
+              title: const Text('PictrelMesh  0.4.0'),
               content: SelectableText(
                   '基于 RustDesk 与 RustDesk Server OSS 二次开发。\n本项目采用 GNU AGPL-3.0 许可。\n\n免费获取完整对应源码\n$source'),
               actions: [
@@ -261,10 +580,20 @@ class _HomeState extends State<Home> {
       ]);
   Widget settingsPage() =>
       Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        heading('连接自建服务器', '分享者与观看者需要使用相同的地址和公钥。'),
+        heading(editingProfile == null ? '添加服务器' : '编辑服务器',
+            '名称仅在本机显示。分享和观看时，请使用同一台服务器。'),
+        TextField(
+            controller: name,
+            autofocus: true,
+            decoration: const InputDecoration(
+                labelText: '服务器名称',
+                hintText: '例如：华东中转',
+                prefixIcon: Icon(Icons.label_outline)),
+            textInputAction: TextInputAction.next),
+        const SizedBox(height: 18),
         TextField(
             controller: host,
-            autofocus: true,
+            autofocus: false,
             decoration: const InputDecoration(
                 labelText: '服务器地址',
                 hintText: 'share.example.com:21116',
@@ -281,13 +610,9 @@ class _HomeState extends State<Home> {
         const SizedBox(height: 24),
         Wrap(spacing: 12, runSpacing: 8, children: [
           FilledButton(onPressed: save, child: const Text('保存设置')),
-          if (savedHost.isNotEmpty)
+          if (profiles.isNotEmpty)
             TextButton(
-                onPressed: () => setState(() {
-                      state = 'home';
-                      error = '';
-                    }),
-                child: const Text('取消'))
+                onPressed: () => openPage('profiles'), child: const Text('取消'))
         ])
       ]);
   Widget homePage() =>
@@ -385,7 +710,11 @@ class _HomeState extends State<Home> {
             ]),
         const SizedBox(height: 32)
       ] else if (live)
-        heading('正在共享主屏幕', '1 人正在观看 · $route · 加密传输')
+        heading(
+            '正在共享主屏幕',
+            switchingTo == null
+                ? '1 人正在观看 · $route · 加密传输'
+                : '正在切换到 ${profiles[switchingTo!].name} · 加密传输')
       else ...[
         const LinearProgressIndicator(),
         const SizedBox(height: 28),
@@ -418,7 +747,7 @@ class _HomeState extends State<Home> {
           child: Focus(
               autofocus: true,
               child: Scaffold(
-                  backgroundColor: const Color(0xff101817),
+                  backgroundColor: Colors.black,
                   body: Column(children: [
                     Expanded(
                         child: Stack(fit: StackFit.expand, children: [
@@ -442,6 +771,10 @@ class _HomeState extends State<Home> {
                             targetFps: targetFps,
                             onChange: (r, q, fps) {
                               if (state != 'viewing') return;
+                              if (switchingTo != null && r != preferredRoute) {
+                                nodeNotice('请等待节点切换完成');
+                                return;
+                              }
                               engine.preferences(r, q, fps);
                               setState(() {
                                 preferredRoute = r;
@@ -459,10 +792,11 @@ class _HomeState extends State<Home> {
                                     horizontal: 12, vertical: 6),
                                 child: Row(children: [
                                   Expanded(
-                                      child: Text('仅观看 · $route',
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                              color: colors.onSurface))),
+                                      child: Align(
+                                          alignment: Alignment.centerLeft,
+                                          child: serverSelector(
+                                              profiles[sessionNode],
+                                              live: true))),
                                   widget.appearance,
                                   IconButton(
                                       tooltip: showPanel ? '隐藏悬浮窗' : '显示悬浮窗',
@@ -514,10 +848,7 @@ class _HomeState extends State<Home> {
               IconButton(
                   tooltip: '服务器设置',
                   icon: const Icon(Icons.settings_outlined),
-                  onPressed: () => setState(() {
-                        settings();
-                        error = '';
-                      }))
+                  onPressed: () => openPage('profiles'))
           ])),
       Expanded(
           child: Center(
@@ -531,6 +862,8 @@ class _HomeState extends State<Home> {
                           children: [
                             if (state == 'home')
                               homePage()
+                            else if (state == 'profiles')
+                              profileList()
                             else if (state == 'settings')
                               settingsPage()
                             else
@@ -544,13 +877,17 @@ class _HomeState extends State<Home> {
                                           style:
                                               TextStyle(color: colors.error))))
                           ]))))),
-      if (savedHost.isNotEmpty && state != 'settings')
+      if ((state == 'sharing' ? profiles[sessionNode] : selected)
+          case final ServerProfile server
+          when state != 'settings' && state != 'profiles')
         Padding(
-            padding: const EdgeInsets.only(bottom: 14),
-            child: Text('服务器  $savedHost',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 12, color: muted)))
+            padding: const EdgeInsets.fromLTRB(22, 0, 22, 10),
+            child: state == 'home'
+                ? serverSelector(server)
+                : Text('${server.name} · ${server.host}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 13, color: muted)))
     ]));
   }
 }
