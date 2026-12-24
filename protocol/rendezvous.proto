@@ -178,6 +178,8 @@ message RendezvousMessage {
   bool force_relay = 34;
   bytes challenge = 35;
   string share_id = 36;
+  bool room = 37;
+  bool full = 38;
   oneof union {
     RegisterPeer register_peer = 6;
     RegisterPeerResponse register_peer_response = 7;

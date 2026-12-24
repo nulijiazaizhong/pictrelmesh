@@ -35,6 +35,15 @@
         <div id="inviteLink" hidden><output id="link"></output><button id="copyLink">复制链接</button></div>
         <p id="detail"></p>
         <p id="source"></p>
+        <div id="controls" hidden>
+          <div class="limits">
+            <label>画质上限<select id="shareQuality"></select></label>
+            <label>帧率上限<select id="shareFps"></select></label>
+            <label>人数上限<select id="capacity"></select></label>
+          </div>
+          <label class="auto"><input type="checkbox" id="automatic">自动同意新请求</label>
+          <p id="policy"></p>
+        </div>
         <div id="picker" hidden>
           <button id="pick" class="primary">分享单个屏幕、窗口或标签页</button>
           <button id="multi">多屏分享</button>
@@ -49,9 +58,12 @@
         <div class="actions">
           <button id="stop">取消</button>
           <button id="begin" class="primary" hidden>生成分享 ID</button>
-          <button id="allow" class="primary" hidden>允许观看</button>
           <button id="pause" hidden>暂停分享</button>
         </div>
+        <section id="audience" hidden>
+          <h2 id="count" aria-live="polite"></h2>
+          <ul id="people" aria-label="观看者与请求"></ul>
+        </section>
       </section>
       <p id="notice" role="status" aria-live="polite"></p>
       <noscript>请启用 JavaScript 后刷新页面。</noscript>

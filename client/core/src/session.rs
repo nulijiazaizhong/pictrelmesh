@@ -1,6 +1,7 @@
-use crate::{video, App};
+use crate::{room::Admission, video, App};
 use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
+use futures_util::{stream::FuturesUnordered, StreamExt};
 use mesh_protocol::*;
 use sodiumoxide::{
     crypto::{box_, kx},
@@ -82,25 +83,41 @@ impl Endpoint {
         Ok(open(parse(&buf[..n])?, &self.sk, Some(self.pk))?.1)
     }
 
-    async fn invite(&self, app: &App) -> Result<Msg> {
+    async fn serve(&self, app: &App, symmetric: bool) -> Result<()> {
         let (udp, mut reg) = self.registration().await?;
+        reg.room = true;
+        let mut sessions = FuturesUnordered::new();
+        let mut registered = false;
+        let mut legacy = false;
         let mut last = Instant::now();
         let mut tick = tokio::time::interval(Duration::from_secs(3));
         loop {
             tokio::select! {
                 _=tick.tick()=>{
-                    ensure!(last.elapsed()<Duration::from_secs(9),"注册失败，请检查服务器公钥和 UDP 端口");
+                    if last.elapsed()>=Duration::from_secs(9) {
+                        ensure!(!sessions.is_empty(),"注册失败，请检查服务器公钥和 UDP 端口");
+                        app.show("sharing offline");
+                    }
                     self.register(&udp,&mut reg).await?;
+                }
+                result=sessions.next(), if !sessions.is_empty()=>{
+                    if let Some(Err(error))=result { eprintln!("观看连接结束：{error}"); }
                 }
                 result=self.receive(&udp)=>{
                     let msg=result?;
                     if msg.share_id!=reg.share_id {continue;}
                     if msg.has_register_peer_response() && msg.challenge==reg.challenge {
                         last=Instant::now();
+                        registered=true;
+                        legacy = !msg.room;
                         reg.set_register_peer(Default::default());
-                        app.show(&format!("waiting {}",reg.share_id));
-                    } else if msg.has_punch_hole() && msg.session.len()==24 {
-                        return Ok(msg);
+                        app.show(&format!("sharing {}",reg.share_id));
+                    } else if registered && msg.has_punch_hole() && msg.session.len()==24 {
+                        if legacy {
+                            app.show("sharing legacy");
+                            return self.invited(app,symmetric,msg).await;
+                        }
+                        if sessions.len() < 32 { sessions.push(self.invited(app,symmetric,msg)); }
                     }
                 }
             }
@@ -173,22 +190,72 @@ pub async fn run(app: &App, server: &str, key: &str, id: &str) -> Result<()> {
         timeout(Duration::from_secs(2), nat(addr)).await,
         Ok(Ok(true))
     );
-    let mut req;
-    let mut approved = true;
     if host {
-        let invite = ep.invite(app).await?;
-        approved = app.approve(&invite.public_endpoint).await?;
-        req = message(Kind::PunchHoleSent(Default::default()));
-        req.session = invite.session;
-    } else {
-        ensure!(
-            id.len() == 9 && id.bytes().all(|b| b.is_ascii_digit()),
-            "请输入 9 位分享 ID"
-        );
-        req = message(Kind::PunchHoleRequest(Default::default()));
-        req.mut_punch_hole_request().id = id.to_owned();
-        app.show("asking");
+        return ep.serve(app, symmetric).await;
     }
+    ensure!(
+        id.len() == 9 && id.bytes().all(|b| b.is_ascii_digit()),
+        "请输入 9 位分享 ID"
+    );
+    let mut req = message(Kind::PunchHoleRequest(Default::default()));
+    req.mut_punch_hole_request().id = id.to_owned();
+    app.show("asking");
+    connect(&ep, app, req, symmetric, None).await
+}
+
+impl Endpoint {
+    async fn invited(&self, app: &App, symmetric: bool, invite: Msg) -> Result<()> {
+        let mut req = message(Kind::PunchHoleSent(Default::default()));
+        req.session = invite.session;
+        let admission = app
+            .room
+            .lock()
+            .unwrap()
+            .admit(invite.public_endpoint, &req.session);
+        let Admission::Seat(id, decision, stop) = admission else {
+            if matches!(admission, Admission::Duplicate) {
+                return Ok(());
+            }
+            req.full = true;
+            return self.reject(req).await;
+        };
+        let approved = matches!(
+            timeout(Duration::from_secs(30), decision).await,
+            Ok(Ok(true))
+        );
+        let result = if approved {
+            tokio::select! {
+                biased;
+                _=stop=>Ok(()),
+                result=connect(self,app,req,symmetric,Some(id))=>result,
+            }
+        } else {
+            self.reject(req).await
+        };
+        app.room.lock().unwrap().remove(id);
+        result
+    }
+
+    async fn reject(&self, mut req: Msg) -> Result<()> {
+        req.challenge = token();
+        timeout(WAIT, async {
+            let mut channel = wire(TcpStream::connect(self.server).await?)?;
+            send(&mut channel, &seal(&req, &self.pk, &self.sk)?).await
+        })
+        .await?
+    }
+}
+
+async fn connect(
+    ep: &Endpoint,
+    app: &App,
+    mut req: Msg,
+    symmetric: bool,
+    viewer: Option<u32>,
+) -> Result<()> {
+    let host = viewer.is_some();
+    let addr = ep.server;
+    let pk = ep.pk;
     let mut control = wire(
         timeout(
             WAIT,
@@ -200,18 +267,13 @@ pub async fn run(app: &App, server: &str, key: &str, id: &str) -> Result<()> {
     let local = control.get_ref().local_addr()?;
     let listener = TcpListener::bind(SocketAddr::new(local.ip(), 0)).await?;
     let (public, secret) = kx::gen_keypair();
-    if approved {
-        req.media_key = public.0.to_vec();
-    }
+    req.media_key = public.0.to_vec();
     req.challenge = token();
     req.local_endpoint = listener.local_addr()?.to_string();
     if symmetric {
         req.force_relay = true;
     }
     send(&mut control, &seal(&req, &pk, &ep.sk)?).await?;
-    if !approved {
-        return Ok(());
-    }
     let response = timeout(Duration::from_secs(38), recv(&mut control))
         .await
         .context("等待回应超时")?
@@ -234,7 +296,9 @@ pub async fn run(app: &App, server: &str, key: &str, id: &str) -> Result<()> {
     }
     .map_err(|_| anyhow::anyhow!("会话密钥协商失败"))?;
     drop(control);
-    app.show("connecting");
+    if !host {
+        app.show("connecting");
+    }
     let connect_direct = async {
         ensure!(!answer.force_relay, "服务端要求中转");
         let mut w = direct(host, &answer, local, listener).await?;
@@ -259,8 +323,8 @@ pub async fn run(app: &App, server: &str, key: &str, id: &str) -> Result<()> {
         Some(relay?)
     };
     let links = video::Links::new([primary, standby], keys, host);
-    if host {
-        video::capture(links, app).await
+    if let Some(id) = viewer {
+        video::capture(links, app, id).await
     } else {
         video::render(links, app).await
     }
@@ -285,7 +349,7 @@ mod tests {
                 sk: box_::gen_keypair().1,
             };
             let id = loop {
-                if let Some(id) = app.status.lock().unwrap().strip_prefix("waiting ") {
+                if let Some(id) = app.status.lock().unwrap().strip_prefix("sharing ") {
                     break id.to_string();
                 }
                 tokio::time::sleep(Duration::from_millis(25)).await;
@@ -299,8 +363,8 @@ mod tests {
             let mut control = wire(TcpStream::connect(ep.server).await?)?;
             send(&mut control, &seal(&req, &ep.pk, &ep.sk)?).await?;
             loop {
-                if let Some(tx) = app.decision.lock().unwrap().take() {
-                    tx.send(true).unwrap();
+                if app.room.lock().unwrap().snapshot().contains("request") {
+                    app.room.lock().unwrap().act(1, 1);
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(25)).await;
@@ -317,7 +381,7 @@ mod tests {
                 result=video::render(links,&watcher)=>{result?; bail!("viewer stopped");},
                 _=async {while watcher.frame.lock().unwrap().is_none(){tokio::time::sleep(Duration::from_millis(25)).await;}}=>{}
             }
-            assert_eq!(app.status.lock().unwrap().as_str(), "sharing relay");
+            assert!(app.room.lock().unwrap().snapshot().contains(" relay "));
             Ok::<_, anyhow::Error>(())
         };
         tokio::select! {

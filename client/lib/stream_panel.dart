@@ -12,9 +12,19 @@ const _resolutions = [
 const _rates = [15, 24, 30, 60, 90, 120, 144];
 
 class StreamStats {
-  const StreamStats(this.available, this.active, this.quality, this.latency,
-      this.fps, this.bitrate, this.resolution, this.decode, this.aspect);
+  const StreamStats(
+      this.available,
+      this.active,
+      this.quality,
+      this.latency,
+      this.fps,
+      this.bitrate,
+      this.resolution,
+      this.decode,
+      this.aspect,
+      this.hostFps);
   final double? aspect;
+  final int? hostFps;
 
   final int available, active, quality;
   final List<int> latency;
@@ -22,7 +32,9 @@ class StreamStats {
 
   static StreamStats? parse(String record) {
     final fields = record.split(' ');
-    if (fields.length != 10) return null;
+    if (fields.length != 10 && fields.length != 11) return null;
+    final limit =
+        fields.length == 11 ? int.tryParse(fields.removeLast()) : null;
     final nums = fields.map(num.tryParse).whereType<num>().toList();
     if (nums.length != 10 ||
         ![0, 1].contains(nums[1]) ||
@@ -38,7 +50,8 @@ class StreamStats {
         nums[6] == 0 && !ready ? '—' : fields[6],
         ready ? '${fields[7]} × ${fields[8]}' : '切换中',
         ready ? fields[9] : '—',
-        ready ? nums[7] / nums[8] : null);
+        ready ? nums[7] / nums[8] : null,
+        _rates.contains(limit) ? limit : null);
   }
 
   bool has(int path) => (available & (1 << path)) != 0;
@@ -278,6 +291,10 @@ class _StreamPanelState extends State<StreamPanel> {
                                         metric('码率', '${data.bitrate} Mbps'),
                                         metric('解码', '${data.decode} ms'),
                                         metric('帧率', '${data.fps} FPS'),
+                                        if (data.hostFps != null &&
+                                            data.hostFps! < widget.targetFps)
+                                          metric(
+                                              '分享端上限', '${data.hostFps} FPS'),
                                         frameRateMenu(),
                                         const Divider(height: 1),
                                         Row(children: [

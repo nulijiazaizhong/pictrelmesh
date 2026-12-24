@@ -47,6 +47,44 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets('节点独立保存网页地址，生成统一房间路径', (tester) async {
+    await restart(tester);
+    await enter(tester, '网页地址（选填）', 'https://watch.example.com:8443/');
+    await add(tester, '华东', '192.0.2.5:21116', eastKey);
+    await restart(tester);
+    await tap(tester, find.byTooltip('服务器设置'));
+    await tap(tester, find.byTooltip('编辑 华东'));
+    expect(find.text('https://watch.example.com:8443'), findsOneWidget);
+    final profile = ServerProfile.fromJson(
+        jsonDecode(config.readAsStringSync())['profiles'][0]);
+    expect(profile.roomUrl('123456789'),
+        'https://watch.example.com:8443/room/123456789');
+    await enter(tester, '网页地址（选填）', 'https://watch.example.com/room/123456789');
+    await tap(tester, find.text('保存设置'));
+    expect(find.textContaining('请填写网页的 HTTPS 地址'), findsOneWidget);
+  });
+
+  test('网页链接区分公网与本地端口，拒绝非站点地址', () {
+    String url(String host) =>
+        ServerProfile(name: '上海', host: host, key: eastKey)
+            .roomUrl('123456789');
+    expect(url('east.example.com:21116'),
+        'https://east.example.com/room/123456789');
+    expect(url('127.0.0.1:32500'), 'http://127.0.0.1:32500/room/123456789');
+    expect(url('localhost'), 'http://localhost:21116/room/123456789');
+    expect(ServerProfile.parseOrigin('watch.example.com'),
+        'https://watch.example.com');
+    for (final bad in [
+      'http://example.com',
+      'https://user@example.com',
+      'https://watch.example.com?key=123',
+      'https://example.com:65536',
+      'file:///test'
+    ]) {
+      expect(ServerProfile.parseOrigin(bad), isNull);
+    }
+  });
+
   testWidgets('添加和切换独立服务器，重启后仍使用上次选择', (tester) async {
     await restart(tester);
     await add(tester, '华东中转', 'east.example.com:21116', eastKey);

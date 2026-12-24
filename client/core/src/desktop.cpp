@@ -36,35 +36,48 @@ struct Desktop {
         if (FAILED(display.As(&monitor)) || FAILED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN,
             nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context)) ||
             FAILED(monitor->DuplicateOutput(device.Get(), &output))) return false;
-        D3D11_TEXTURE2D_DESC texture{};
-        texture.Width = sw;
-        texture.Height = sh;
-        texture.MipLevels = texture.ArraySize = texture.SampleDesc.Count = 1;
-        texture.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-        texture.Usage = D3D11_USAGE_STAGING;
-        texture.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-        if (FAILED(device->CreateTexture2D(&texture, nullptr, &staging))) return false;
         source_width = sw;
         source_height = sh;
         width = w;
         height = h;
-        cache.resize(w * h);
-        for (unsigned x = 0; x < w; ++x) columns.push_back(x * sw / w);
         return true;
       }
     }
   }
 
-  bool read(uint8_t* dest) {
+  bool copy(ID3D11Texture2D* target, bool& ready, bool& changed) {
     DXGI_OUTDUPL_FRAME_INFO info{};
     ComPtr<IDXGIResource> resource;
-    HRESULT hr = output->AcquireNextFrame(valid ? 0 : 150, &info, &resource);
-    if (SUCCEEDED(hr)) {
-      ComPtr<ID3D11Texture2D> frame;
-      hr = resource.As(&frame);
-      if (SUCCEEDED(hr)) context->CopyResource(staging.Get(), frame.Get());
-      output->ReleaseFrame();
-      if (FAILED(hr)) return false;
+    HRESULT hr = output->AcquireNextFrame(ready ? 0 : 150, &info, &resource);
+    changed = SUCCEEDED(hr);
+    if (!changed) return ready && hr == DXGI_ERROR_WAIT_TIMEOUT;
+    ComPtr<ID3D11Texture2D> frame;
+    hr = resource.As(&frame);
+    if (SUCCEEDED(hr)) context->CopyResource(target, frame.Get());
+    output->ReleaseFrame();
+    ready = SUCCEEDED(hr);
+    return ready;
+  }
+
+  bool read(uint8_t* dest) {
+    if (!staging) {
+      D3D11_TEXTURE2D_DESC texture{};
+      texture.Width = source_width;
+      texture.Height = source_height;
+      texture.MipLevels = texture.ArraySize = texture.SampleDesc.Count = 1;
+      texture.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+      texture.Usage = D3D11_USAGE_STAGING;
+      texture.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+      if (FAILED(device->CreateTexture2D(&texture, nullptr, &staging))) return false;
+      try {
+        cache.resize(width * height);
+        columns.resize(width);
+      } catch (const std::bad_alloc&) { return false; }
+      for (unsigned x = 0; x < width; ++x) columns[x] = x * source_width / width;
+    }
+    bool changed;
+    if (!copy(staging.Get(), valid, changed)) return false;
+    if (changed) {
       D3D11_MAPPED_SUBRESOURCE mapped{};
       if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
       for (unsigned y = 0; y < height; ++y) {
@@ -75,12 +88,28 @@ struct Desktop {
         else for (unsigned x = 0; x < width; ++x) dst[x] = src[columns[x]];
       }
       context->Unmap(staging.Get(), 0);
-      valid = true;
-    } else if (hr != DXGI_ERROR_WAIT_TIMEOUT || !valid) return false;
+    }
     memcpy(dest, cache.data(), cache.size() * sizeof(uint32_t));
     return true;
   }
 };
+
+ID3D11Device* desktop_device(Desktop* desktop, unsigned& width, unsigned& height) {
+  if (!desktop) return nullptr;
+  ComPtr<IDXGIDevice> dxgi;
+  ComPtr<IDXGIAdapter> adapter;
+  DXGI_ADAPTER_DESC desc{};
+  if (FAILED(desktop->device.As(&dxgi)) || FAILED(dxgi->GetAdapter(&adapter)) ||
+      FAILED(adapter->GetDesc(&desc)) || desc.VendorId != 0x10de) return nullptr;
+  width = desktop->source_width;
+  height = desktop->source_height;
+  return desktop->device.Get();
+}
+
+bool desktop_copy(Desktop* desktop, ID3D11Texture2D* texture, bool& ready) {
+  bool changed;
+  return desktop->copy(texture, ready, changed);
+}
 
 extern "C" Desktop* desktop_open(HMONITOR target, unsigned sw, unsigned sh, unsigned w, unsigned h) noexcept {
   try {

@@ -7,7 +7,7 @@ use std::{
     sync::Arc,
 };
 use winapi::{
-    shared::windef::{HBITMAP, HDC, HMONITOR, LPRECT},
+    shared::windef::{HBITMAP, HCURSOR, HDC, HMONITOR, LPRECT},
     um::{wingdi::*, winuser::*},
 };
 
@@ -203,6 +203,108 @@ extern "C" {
     fn desktop_open(target: HMONITOR, sw: u32, sh: u32, w: u32, h: u32) -> *mut c_void;
     fn desktop_read(desktop: *mut c_void, dest: *mut u8) -> bool;
     fn desktop_close(desktop: *mut c_void);
+    fn nvenc_open(
+        desktop: *mut c_void,
+        width: u32,
+        height: u32,
+        fps: u32,
+        bitrate: u32,
+        direct: *mut bool,
+    ) -> *mut c_void;
+    fn nvenc_frame(
+        encoder: *mut c_void,
+        desktop: *mut c_void,
+        pixels: *const u8,
+        cursor: HCURSOR,
+        x: i32,
+        y: i32,
+        key: bool,
+        data: *mut *const u8,
+        size: *mut u32,
+    ) -> bool;
+    fn nvenc_unlock(encoder: *mut c_void) -> bool;
+    fn nvenc_close(encoder: *mut c_void);
+}
+
+pub struct NvEncoder {
+    handle: *mut c_void,
+    direct: bool,
+}
+
+impl Drop for NvEncoder {
+    fn drop(&mut self) {
+        unsafe { nvenc_close(self.handle) };
+    }
+}
+
+impl NvEncoder {
+    pub fn new(screen: &Capturer, fps: u32, bitrate: u32) -> Option<Self> {
+        if std::env::var_os("MESH_DISABLE_NVENC").is_some_and(|v| v == "1") {
+            return None;
+        }
+        let mut direct = false;
+        let (w, h) = screen.size;
+        let handle = unsafe {
+            nvenc_open(
+                screen.desktop,
+                w as u32,
+                h as u32,
+                fps,
+                bitrate,
+                &mut direct,
+            )
+        };
+        if handle.is_null() {
+            None
+        } else {
+            Some(Self { handle, direct })
+        }
+    }
+
+    pub fn name(&self) -> &'static str {
+        if self.direct {
+            "gpu"
+        } else {
+            "nvenc"
+        }
+    }
+
+    pub fn encode(&mut self, screen: &mut Capturer, key: bool, out: &mut Vec<u8>) -> Result<bool> {
+        let (pixels, cursor, x, y) = if self.direct {
+            ensure!(interactive(), "桌面已锁定，共享已停止");
+            let (cursor, x, y) = screen.cursor();
+            (std::ptr::null(), cursor, x, y)
+        } else {
+            (screen.frame()?.as_ptr(), null_mut(), 0, 0)
+        };
+        let mut bytes = std::ptr::null();
+        let mut size = 0;
+        let ok = unsafe {
+            if !nvenc_frame(
+                self.handle,
+                screen.desktop,
+                pixels,
+                cursor,
+                x,
+                y,
+                key,
+                &mut bytes,
+                &mut size,
+            ) {
+                return Ok(false);
+            }
+            let valid = !bytes.is_null() && (5..16 * 1024 * 1024 - 32).contains(&size);
+            if valid {
+                out.extend_from_slice(std::slice::from_raw_parts(bytes, size as usize));
+            }
+            nvenc_unlock(self.handle) && valid
+        };
+        ensure!(
+            screen.source.valid() && interactive(),
+            "桌面已锁定或屏幕布局已变化，共享已停止"
+        );
+        Ok(ok)
+    }
 }
 
 pub struct Capturer {
@@ -268,6 +370,29 @@ impl Capturer {
         }
     }
 
+    fn cursor(&self) -> (HCURSOR, i32, i32) {
+        unsafe {
+            let mut info: CURSORINFO = zeroed();
+            info.cbSize = size_of::<CURSORINFO>() as _;
+            if GetCursorInfo(&mut info) != 0 && info.flags == CURSOR_SHOWING {
+                let p = info.ptScreenPos;
+                if self
+                    .source
+                    .screens
+                    .iter()
+                    .any(|s| s.bounds.contains(p.x, p.y))
+                {
+                    let (x, y) =
+                        self.source
+                            .bounds
+                            .map(p.x, p.y, self.size.0 as i32, self.size.1 as i32);
+                    return (info.hCursor, x, y);
+                }
+            }
+        }
+        (null_mut(), 0, 0)
+    }
+
     pub fn frame(&mut self) -> Result<&[u8]> {
         unsafe {
             let (w, h) = (self.size.0 as i32, self.size.1 as i32);
@@ -303,29 +428,19 @@ impl Capturer {
                     );
                 }
             }
-            let mut cursor: CURSORINFO = zeroed();
-            cursor.cbSize = size_of::<CURSORINFO>() as _;
-            if GetCursorInfo(&mut cursor) != 0 && cursor.flags == CURSOR_SHOWING {
-                let p = cursor.ptScreenPos;
-                if self
-                    .source
-                    .screens
-                    .iter()
-                    .any(|s| s.bounds.contains(p.x, p.y))
-                {
-                    let (x, y) = area.map(p.x, p.y, w, h);
-                    DrawIconEx(
-                        self.dc,
-                        x,
-                        y,
-                        cursor.hCursor,
-                        0,
-                        0,
-                        0,
-                        null_mut(),
-                        DI_NORMAL | DI_DEFAULTSIZE,
-                    );
-                }
+            let (cursor, x, y) = self.cursor();
+            if !cursor.is_null() {
+                DrawIconEx(
+                    self.dc,
+                    x,
+                    y,
+                    cursor,
+                    0,
+                    0,
+                    0,
+                    null_mut(),
+                    DI_NORMAL | DI_DEFAULTSIZE,
+                );
             }
             ensure!(GdiFlush() != 0, "屏幕采集失败");
             ensure!(
@@ -360,6 +475,59 @@ impl Drop for Capturer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires NVIDIA NVENC"]
+    fn nvenc_4k_high_refresh_decodes_in_openh264() {
+        use openh264::{decoder::Decoder, formats::YUVSource};
+        let mut pixels = vec![64u8; 3840 * 2160 * 4];
+        let mut failures = Vec::new();
+        for fps in [60, 90, 120, 144] {
+            let mut direct = false;
+            let handle =
+                unsafe { nvenc_open(null_mut(), 3840, 2160, fps, 32_000_000, &mut direct) };
+            assert!(!handle.is_null() && !direct);
+            let enc = NvEncoder { handle, direct };
+            let mut decoder = Decoder::new().unwrap();
+            for n in 0..6 {
+                pixels[..3840 * 64].fill(n * 35);
+                let mut data = std::ptr::null();
+                let mut len = 0;
+                let bytes = unsafe {
+                    assert!(nvenc_frame(
+                        enc.handle,
+                        null_mut(),
+                        pixels.as_ptr(),
+                        null_mut(),
+                        0,
+                        0,
+                        n == 3,
+                        &mut data,
+                        &mut len
+                    ));
+                    let bytes = std::slice::from_raw_parts(data, len as usize).to_vec();
+                    assert!(nvenc_unlock(enc.handle));
+                    bytes
+                };
+                if n == 0 || n == 3 {
+                    assert_eq!(&bytes[..5], &[0, 0, 0, 1, 0x67]);
+                    assert!(bytes[7] <= 52, "{fps} FPS signaled level {}", bytes[7]);
+                }
+                if n == 3 {
+                    decoder = Decoder::new().unwrap();
+                }
+                match decoder.decode(&bytes) {
+                    Ok(Some(image)) => assert_eq!(image.dimensions(), (3840, 2160)),
+                    Ok(None) => panic!("no decoded image at {fps} fps"),
+                    Err(e) => {
+                        failures.push((fps, n, e.to_string()));
+                        break;
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{failures:?}");
+    }
 
     fn layout_pair() -> Vec<Monitor> {
         vec![

@@ -304,11 +304,12 @@ mod tests {
         let host = App::default();
         *host.display.lock().unwrap() = Some(crate::gdi::primary());
         let viewer = App::default();
+        viewer.preferences.lock().unwrap().route = 2;
         host.nodes.lock().unwrap().profiles = vec![(1, b.clone()), (0, a.clone())];
         viewer.nodes.lock().unwrap().profiles = vec![(0, a), (1, b)];
         let watch = async {
             let id = loop {
-                if let Some(id) = host.status.lock().unwrap().strip_prefix("waiting ") {
+                if let Some(id) = host.status.lock().unwrap().strip_prefix("sharing ") {
                     break id.to_string();
                 }
                 sleep(Duration::from_millis(20)).await;
@@ -317,8 +318,8 @@ mod tests {
         };
         let actions = async {
             loop {
-                if let Some(tx) = host.decision.lock().unwrap().take() {
-                    tx.send(true).unwrap();
+                if host.room.lock().unwrap().snapshot().contains("request") {
+                    host.room.lock().unwrap().act(1, 1);
                     break;
                 }
                 sleep(Duration::from_millis(20)).await;

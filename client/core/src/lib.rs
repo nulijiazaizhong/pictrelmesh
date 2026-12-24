@@ -1,13 +1,14 @@
 mod gdi;
 mod nodes;
+mod room;
 mod session;
 mod video;
-use anyhow::{Context, Result};
+use anyhow::Result;
 use std::{
     ffi::{c_char, CStr},
     sync::{Arc, Mutex},
 };
-use tokio::sync::{oneshot, Notify};
+use tokio::sync::Notify;
 
 #[derive(Default)]
 struct App {
@@ -18,7 +19,7 @@ struct App {
     display: Mutex<Option<Arc<gdi::Selection>>>,
     remote_layout: Mutex<String>,
     nodes: Mutex<nodes::Nodes>,
-    decision: Mutex<Option<oneshot::Sender<bool>>>,
+    room: Mutex<room::Room>,
     stop: Notify,
 }
 
@@ -63,16 +64,6 @@ impl App {
     }
     fn show(&self, text: &str) {
         *self.status.lock().unwrap() = text.to_owned();
-    }
-    async fn approve(&self, addr: &str) -> Result<bool> {
-        let (tx, rx) = oneshot::channel();
-        *self.decision.lock().unwrap() = Some(tx);
-        self.show(&format!("request {addr}"));
-        let accepted = tokio::time::timeout(std::time::Duration::from_secs(30), rx)
-            .await
-            .context("请求已超时")??;
-        self.show("connecting");
-        Ok(accepted)
     }
 }
 
@@ -154,15 +145,6 @@ pub extern "C" fn mesh_pause() {
 }
 
 #[no_mangle]
-pub extern "C" fn mesh_decide(value: i32) {
-    if let Some(app) = INSTANCE.lock().unwrap().as_ref() {
-        if let Some(tx) = app.decision.lock().unwrap().take() {
-            let _ = tx.send(value == 1);
-        }
-    }
-}
-
-#[no_mangle]
 unsafe extern "C" fn mesh_start(host: *const c_char, key: *const c_char, id: *const c_char) {
     mesh_stop();
     let [host, key, id] = [host, key, id].map(|p| CStr::from_ptr(p).to_string_lossy().into_owned());
@@ -206,7 +188,9 @@ unsafe extern "C" fn mesh_poll(output: *mut u8, cap: usize, video: i32) -> usize
         std::ptr::copy_nonoverlapping(data.as_ptr(), output, data.len());
         data.len()
     };
-    if video == 4 {
+    if video == 5 {
+        copy(app.room.lock().unwrap().snapshot().as_bytes())
+    } else if video == 4 {
         copy(app.remote_layout.lock().unwrap().as_bytes())
     } else if video == 3 {
         copy(app.nodes.lock().unwrap().status().as_bytes())

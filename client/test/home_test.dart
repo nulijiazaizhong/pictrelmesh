@@ -114,6 +114,69 @@ void main() {
     expect(find.byTooltip('选择分享屏幕'), findsNothing);
   });
 
+  testWidgets('分享者在开始前调整画质、帧率、人数和审批方式', (tester) async {
+    File.fromUri(directory.uri.resolve('server.json'))
+        .writeAsStringSync('{"host":"localhost","key":"test"}');
+    await tester.pumpWidget(PictrelMesh(directory));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('最多 1 人 · 逐人批准'), findsOneWidget);
+    await tester.tap(find.text('分享设置'));
+    await tester.pumpAndSettle();
+    for (final (index, value) in [(0, '720p'), (1, '24 FPS'), (2, '3 人')]) {
+      await tester.tap(find.byType(DropdownButton<int>).at(index));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(value).last);
+      await tester.pumpAndSettle();
+    }
+    await tester.tap(find.byType(SwitchListTile));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('可直接观看'), findsOneWidget);
+    await tester.tap(find.text('应用'));
+    await tester.pumpAndSettle();
+    expect(find.text('720p · 24 FPS · 最多 3 人 · 自动同意新请求'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpWidget(PictrelMesh(directory));
+    await tester.pumpAndSettle();
+    expect(find.text('720p · 24 FPS · 最多 3 人 · 自动同意新请求'), findsOneWidget);
+    await tester.tap(find.text('分享设置'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(SwitchListTile));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('应用'));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpWidget(PictrelMesh(directory));
+    await tester.pumpAndSettle();
+    expect(find.text('720p · 24 FPS · 最多 3 人 · 逐人批准'), findsOneWidget);
+  });
+
+  testWidgets('在窄窗口复制完整网页房间链接', (tester) async {
+    const profile = ServerProfile(
+        name: '节点',
+        host: 'mesh.example.com:21116',
+        key: 'test',
+        webOrigin: 'https://watch.example.com:8443');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    String? copied;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        copied = call.arguments['text'] as String;
+      }
+      return null;
+    });
+    addTearDown(() =>
+        messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: SizedBox(
+                width: 300, child: RoomLink(profile.roomUrl('123456789'))))));
+    await tester.tap(find.text('复制网页链接'));
+    await tester.pumpAndSettle();
+    expect(copied, 'https://watch.example.com:8443/room/123456789');
+    expect(find.text('已复制网页链接'), findsOneWidget);
+  });
+
   test('单屏只显示主屏，失效的屏幕布局不提供分享范围', () {
     expect(ShareScreen.parse('32 0 0 1920 1080 1 DISPLAY2\n').single.label,
         '屏幕 2');

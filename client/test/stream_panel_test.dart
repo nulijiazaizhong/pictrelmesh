@@ -81,6 +81,22 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('1920 × 1080'), findsOneWidget);
   });
+  testWidgets('目标帧率超过分享端限制时显示上限', (tester) async {
+    final stats = StreamStats.parse('3 0 0 20 23 89.9 1.08 960 540 0.5 90')!;
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: StreamPanel(
+                stats: stats,
+                preferredRoute: 0,
+                quality: 0,
+                targetFps: 144,
+                onChange: (_, __, ___) {}))));
+    expect(find.text('分享端上限'), findsOneWidget);
+    expect(find.text('90 FPS'), findsOneWidget);
+    expect(find.text('144 FPS'), findsOneWidget);
+    expect(find.text('89.9 FPS'), findsOneWidget);
+  });
+
   testWidgets('只允许中转时禁用直连', (tester) async {
     final stats = StreamStats.parse('2 1 1 -1 143 14.6 1.08 1280 720 2.3')!;
     await tester.pumpWidget(MaterialApp(

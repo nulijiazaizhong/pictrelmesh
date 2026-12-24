@@ -114,22 +114,102 @@ class ScreenDiagram extends StatelessWidget {
 
 class ServerProfile {
   const ServerProfile(
-      {required this.name, required this.host, required this.key});
-  final String name, host, key;
+      {required this.name,
+      required this.host,
+      required this.key,
+      this.webOrigin = ''});
+  final String name, host, key, webOrigin;
 
-  Map<String, String> toJson() => {'name': name, 'host': host, 'key': key};
+  static String? parseOrigin(String address) {
+    final input = address.trim();
+    if (input.isEmpty) return '';
+    final uri = Uri.tryParse(input.contains('://') ? input : 'https://$input');
+    if (uri == null ||
+        !uri.hasAuthority ||
+        uri.host.isEmpty ||
+        !RegExp(r'^[a-zA-Z0-9.-]+$').hasMatch(uri.host) ||
+        uri.userInfo.isNotEmpty ||
+        uri.hasQuery ||
+        uri.hasFragment ||
+        (uri.path.isNotEmpty && uri.path != '/') ||
+        (uri.scheme != 'https' &&
+            !(uri.scheme == 'http' && isLocal(uri.host))) ||
+        uri.port < 1 ||
+        uri.port > 65535) return null;
+    return uri.origin;
+  }
+
+  static bool isLocal(String host) =>
+      host == 'localhost' || host == '127.0.0.1';
+
+  String roomUrl(String id) {
+    final parts = host.toLowerCase().split(':');
+    final origin = webOrigin.isNotEmpty
+        ? webOrigin
+        : isLocal(parts.first)
+            ? 'http://${parts.first}:${parts.length == 1 ? '21116' : parts.last}'
+            : 'https://${parts.first}';
+    return '$origin/room/$id';
+  }
+
+  Map<String, String> toJson() => {
+        'name': name,
+        'host': host,
+        'key': key,
+        if (webOrigin.isNotEmpty) 'webOrigin': webOrigin
+      };
   factory ServerProfile.fromJson(Map<String, dynamic> json) {
     final name = (json['name'] as String?)?.trim() ?? '';
     final host = (json['host'] as String).trim();
     final key = (json['key'] as String).trim();
     if (host.isEmpty || key.isEmpty) throw const FormatException();
     return ServerProfile(
-        name: name.isEmpty ? '默认服务器' : name, host: host, key: key);
+        name: name.isEmpty ? '默认服务器' : name,
+        host: host,
+        key: key,
+        webOrigin: parseOrigin(json['webOrigin'] as String? ?? '') ?? '');
   }
 }
 
 void main() => runApp(
     PictrelMesh(Directory('${Platform.environment['APPDATA']}\\PictrelMesh')));
+
+class RoomLink extends StatelessWidget {
+  const RoomLink(this.url, {super.key});
+  final String url;
+
+  @override
+  Widget build(BuildContext context) => Row(children: [
+        const SizedBox(width: 8),
+        Expanded(
+            child: Tooltip(
+                message: url,
+                child: Text(url,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        fontSize: 13)))),
+        TextButton.icon(
+            icon: const Icon(Icons.link, size: 18),
+            label: const Text('复制网页链接'),
+            onPressed: () async {
+              try {
+                await Clipboard.setData(ClipboardData(text: url));
+                if (!context.mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                    content: Text('已复制网页链接'), duration: Duration(seconds: 1)));
+              } on PlatformException {
+                if (!context.mounted) return;
+                await showDialog<void>(
+                    context: context,
+                    builder: (context) => AlertDialog(
+                        title: const Text('请手动复制网页链接'),
+                        content: SelectableText(url)));
+              }
+            }),
+      ]);
+}
 
 class PictrelMesh extends StatefulWidget {
   const PictrelMesh(this.directory, {super.key});
@@ -192,6 +272,7 @@ class _HomeState extends State<Home> {
   final engine = Engine();
   final name = TextEditingController(),
       host = TextEditingController(),
+      webOrigin = TextEditingController(),
       key = TextEditingController(),
       id = TextEditingController();
   File get config => widget.config;
@@ -217,7 +298,16 @@ class _HomeState extends State<Home> {
   int? textureId;
   double? aspect;
   Timer? timer;
-  String get route => detail == 'direct' ? '直连' : '中转';
+  static const sizes = ['540p', '720p', '1080p', '1440p', '4K'];
+  static const rates = [15, 24, 30, 60, 90, 120, 144];
+  int shareQuality = 4, shareFps = 144, capacity = 1;
+  bool automatic = false;
+  String roster = '';
+  List<List<String>> get people => const LineSplitter()
+      .convert(roster)
+      .map((line) => line.split(' '))
+      .where((row) => row.length == 10)
+      .toList();
   String layout = '';
   List<ShareScreen> screens = [];
   ShareScreen? screen;
@@ -262,6 +352,7 @@ class _HomeState extends State<Home> {
       if (call.method == 'displaysChanged') await refreshScreens();
     });
     unawaited(refreshScreens());
+    readShareSettings();
     if (config.existsSync()) {
       try {
         final values =
@@ -297,6 +388,7 @@ class _HomeState extends State<Home> {
     final profile = index == null ? null : profiles[index];
     name.text = profile?.name ?? '';
     host.text = profile?.host ?? '';
+    webOrigin.text = profile?.webOrigin ?? '';
     key.text = profile?.key ?? '';
     openPage('settings');
   }
@@ -357,7 +449,13 @@ class _HomeState extends State<Home> {
       setState(() => error = '已有同名服务器，请换一个名称');
       return;
     }
-    final profile = ServerProfile(name: profileName, host: h, key: publicKey);
+    final origin = ServerProfile.parseOrigin(webOrigin.text);
+    if (origin == null) {
+      setState(() => error = '请填写网页的 HTTPS 地址，可含端口，请去掉路径和参数');
+      return;
+    }
+    final profile = ServerProfile(
+        name: profileName, host: h, key: publicKey, webOrigin: origin);
     final next = [...profiles];
     if (editingProfile == null) {
       next.add(profile);
@@ -608,6 +706,10 @@ class _HomeState extends State<Home> {
     nodeState = '';
     canSwitch = false;
     engine.start(server.host, server.key, watching ? id.text : '');
+    if (!watching) {
+      if (!applyScreen(screen!)) return;
+      engine.shareSettings(shareQuality, shareFps, capacity, automatic ? 1 : 0);
+    }
     for (final (i, node) in profiles.indexed) {
       engine.addNode(i, node.host, node.key, i == selectedProfile);
     }
@@ -641,6 +743,7 @@ class _HomeState extends State<Home> {
     zoom.value = Matrix4.identity();
     setState(() {
       state = 'home';
+      roster = '';
       paused = false;
       screen = screens.firstOrNull;
       error = message;
@@ -664,19 +767,26 @@ class _HomeState extends State<Home> {
     final nextMetrics = phase == 'viewing' ? engine.stats() : '';
     final nextLayout = phase == 'viewing' ? engine.remoteLayout() : '';
     final entering = phase == 'viewing' && state != 'viewing';
-    final nodes =
-        (phase == 'viewing' || phase == 'sharing') ? engine.nodeStatus() : '';
+    final nodes = phase == 'viewing' ? engine.nodeStatus() : '';
+    final nextRoster = phase == 'sharing' ? engine.viewers() : '';
     if (phase != state ||
         (phase == 'viewing' && paused != remotePaused) ||
         info != detail ||
         metrics != nextMetrics ||
         nextLayout != remoteLayout ||
+        nextRoster != roster ||
         nodes != nodeState) {
+      if (nextRoster != roster &&
+          const LineSplitter().convert(nextRoster).any(
+              (line) => line.contains(' request ') && !roster.contains(line))) {
+        unawaited(window.invokeMethod<void>('request'));
+      }
       if (nodes != nodeState) updateNode(nodes, phase == 'viewing');
       setState(() {
         state = phase;
         detail = info;
         metrics = nextMetrics;
+        roster = nextRoster;
         if (nextLayout != remoteLayout) {
           remoteLayout = nextLayout;
           remoteScreens = ShareScreen.parse(nextLayout, remote: true);
@@ -692,7 +802,6 @@ class _HomeState extends State<Home> {
           aspect = nextAspect;
         }
       });
-      if (phase == 'request') unawaited(window.invokeMethod<void>('request'));
     }
     if (!entering) return;
     final current = generation;
@@ -714,6 +823,7 @@ class _HomeState extends State<Home> {
     engine.dispose();
     name.dispose();
     host.dispose();
+    webOrigin.dispose();
     key.dispose();
     id.dispose();
     zoom.dispose();
@@ -732,7 +842,7 @@ class _HomeState extends State<Home> {
       context: context,
       builder: (context) => AlertDialog(
               scrollable: true,
-              title: const Text('PictrelMesh  0.6.2'),
+              title: const Text('PictrelMesh  0.8.1'),
               content: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -828,6 +938,17 @@ class _HomeState extends State<Home> {
                 labelText: '服务器公钥',
                 hintText: '粘贴服务端日志中的 Public key',
                 prefixIcon: Icon(Icons.key_outlined)),
+            textInputAction: TextInputAction.next),
+        const SizedBox(height: 18),
+        TextField(
+            controller: webOrigin,
+            keyboardType: TextInputType.url,
+            decoration: const InputDecoration(
+                labelText: '网页地址（选填）',
+                hintText: 'https://share.example.com',
+                helperText: '留空使用服务器同名 HTTPS 地址。独立域名或端口请填写实际网页地址。',
+                helperMaxLines: 2,
+                prefixIcon: Icon(Icons.link)),
             onSubmitted: (_) => save()),
         const SizedBox(height: 24),
         Wrap(spacing: 12, runSpacing: 8, children: [
@@ -1072,7 +1193,7 @@ class _HomeState extends State<Home> {
             tab(false, '分享我的屏幕', Icons.screen_share_outlined),
             tab(true, '观看屏幕', Icons.desktop_windows_outlined)
           ])),
-      SizedBox(height: MediaQuery.sizeOf(context).height < 470 ? 16 : 26),
+      SizedBox(height: MediaQuery.sizeOf(context).height < 470 ? 6 : 26),
       if (watching) ...[
         heading('输入分享 ID', '输入对方发来的 9 位数字，对方允许后即可观看。'),
         TextField(
@@ -1098,7 +1219,17 @@ class _HomeState extends State<Home> {
                     fontWeight: FontWeight.w400))),
         const SizedBox(height: 20)
       ] else ...[
-        heading('选择分享范围', '先生成分享 ID，你允许后对方才能看到画面。'),
+        Row(children: [
+          const Expanded(
+              child: Text('选择分享范围',
+                  style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700))),
+          sharingButton(),
+        ]),
+        Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Text(policy,
+                style: TextStyle(
+                    fontSize: 13, color: automatic ? colors.error : muted))),
         screenOptions(),
       ],
       FilledButton.icon(
@@ -1125,80 +1256,276 @@ class _HomeState extends State<Home> {
         ]);
       });
 
-  Widget sessionPage() {
-    if (state == 'request') {
-      return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        heading('允许对方观看${screen?.label ?? '屏幕'}？',
-            '请求来自 $detail，30 秒后过期。\n对方将看到所选范围内的所有窗口和通知。',
-            icon: Icons.visibility_outlined),
-        screenSelector(),
-        sessionActions(
-            OutlinedButton(
-                onPressed: () => engine.decide(0), child: const Text('拒绝')),
-            FilledButton(
-                onPressed: screen == null
-                    ? null
-                    : () {
-                        if (applyScreen(screen!)) {
-                          engine.decide(1);
-                          openPage('connecting');
-                        }
-                      },
-                child: const Text('允许观看')))
-      ]);
+  File get shareFile => File.fromUri(config.parent.uri.resolve('share.json'));
+
+  void readShareSettings() {
+    try {
+      if (!shareFile.existsSync()) return;
+      final data = jsonDecode(shareFile.readAsStringSync());
+      if (data
+          case {
+            'quality': int q,
+            'fps': int fps,
+            'capacity': int limit,
+            'automatic': bool auto
+          }
+          when q >= 0 &&
+              q < sizes.length &&
+              rates.contains(fps) &&
+              limit >= 1 &&
+              limit <= 8) {
+        shareQuality = q;
+        shareFps = fps;
+        capacity = limit;
+        automatic = auto;
+      } else {
+        throw const FormatException();
+      }
+    } on FormatException {
+      error = '分享设置格式有误，已恢复默认值';
+    } on FileSystemException {
+      error = '无法读取分享设置，已恢复默认值';
     }
+  }
+
+  void saveShareSettings() {
+    try {
+      config.parent.createSync(recursive: true);
+      final tmp = File('${shareFile.path}.$pid.tmp');
+      tmp.writeAsStringSync(
+          jsonEncode({
+            'quality': shareQuality,
+            'fps': shareFps,
+            'capacity': capacity,
+            'automatic': automatic
+          }),
+          flush: true);
+      tmp.renameSync(shareFile.path);
+    } on FileSystemException {
+      nodeNotice('设置已应用，但无法保存。请检查应用数据目录权限。');
+    }
+  }
+
+  String get policy =>
+      '${sizes[shareQuality]} · $shareFps FPS · 最多 $capacity 人 · ${automatic ? '自动同意新请求' : '逐人批准'}';
+
+  Widget sharingButton() => TextButton.icon(
+      onPressed: sharingSettings,
+      icon: const Icon(Icons.tune, size: 18),
+      label: const Text('分享设置'));
+
+  Future<void> sharingSettings() async {
+    final session = generation;
+    var q = shareQuality, fps = shareFps, limit = capacity, auto = automatic;
+    String warning = '';
+    await showDialog<void>(
+        context: context,
+        builder: (dialog) => StatefulBuilder(builder: (context, refresh) {
+              Widget choice(String label, int value, Map<int, String> options,
+                      ValueChanged<int> onChange) =>
+                  Row(children: [
+                    Expanded(child: Text(label)),
+                    DropdownButton<int>(
+                        value: value,
+                        items: [
+                          for (final item in options.entries)
+                            DropdownMenuItem(
+                                value: item.key, child: Text(item.value))
+                        ],
+                        onChanged: (v) {
+                          if (v != null) refresh(() => onChange(v));
+                        }),
+                  ]);
+              return AlertDialog(
+                  scrollable: true,
+                  title: const Text('分享设置'),
+                  content: SizedBox(
+                      width: 340,
+                      child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            choice('画质上限', q, sizes.asMap(), (v) => q = v),
+                            choice(
+                                '帧率上限',
+                                fps,
+                                {for (final n in rates) n: '$n FPS'},
+                                (v) => fps = v),
+                            choice(
+                                '观看人数上限',
+                                limit,
+                                {for (int n = 1; n <= 8; n++) n: '$n 人'},
+                                (v) => limit = v),
+                            const Divider(),
+                            SwitchListTile(
+                                contentPadding: EdgeInsets.zero,
+                                title: const Text('自动同意新请求'),
+                                value: auto,
+                                onChanged: (v) => refresh(() => auto = v)),
+                            Text(
+                                auto
+                                    ? '知道分享 ID 的人可直接观看。下次分享会继续自动同意。'
+                                    : '每个请求需在 30 秒内批准，等待期间占用名额。',
+                                style: TextStyle(
+                                    fontSize: 13,
+                                    color: auto ? colors.error : muted)),
+                            if (warning.isNotEmpty)
+                              Text(warning,
+                                  style: TextStyle(color: colors.error)),
+                          ])),
+                  actions: [
+                    TextButton(
+                        onPressed: () => Navigator.pop(dialog),
+                        child: const Text('取消')),
+                    FilledButton(
+                        onPressed: () {
+                          if (session == generation && mounted) {
+                            if (state == 'sharing' &&
+                                engine.shareSettings(
+                                        q, fps, limit, auto ? 1 : 0) !=
+                                    1) {
+                              refresh(
+                                  () => warning = '请先处理待审批请求或断开多余连接，再降低人数上限。');
+                              return;
+                            }
+                            setState(() {
+                              shareQuality = q;
+                              shareFps = fps;
+                              capacity = limit;
+                              automatic = auto;
+                            });
+                            saveShareSettings();
+                          }
+                          Navigator.pop(dialog);
+                        },
+                        child: const Text('应用'))
+                  ]);
+            }));
+  }
+
+  Widget audienceRow(List<String> row) {
+    final [
+      number,
+      phase,
+      address,
+      seconds,
+      width,
+      height,
+      fps,
+      rtt,
+      codec,
+      source
+    ] = row;
+    final encoder = switch (codec) {
+      'gpu' => 'NVENC · GPU 缩放',
+      'nvenc' => 'NVENC 硬编码',
+      'cpu' => 'OpenH264 软编码',
+      _ => '准备编码',
+    };
+    final pending = phase == 'request';
+    final duration =
+        Duration(seconds: int.parse(seconds)).toString().split('.').first;
+    final delay = rtt == '65535' ? '—' : '$rtt ms';
+    final size = width == '0' ? '—' : '$width×$height';
+    final label = source == 'sent' ? '发送' : '观看';
+    final video = paused
+        ? '已暂停'
+        : width == '0'
+            ? '正在测量'
+            : '$label $size · ${fps == '65535' ? '测量中' : '$fps FPS'}';
+    final route = phase == 'direct' ? '直连' : '中转';
+    void act(int action) => engine.viewerAction(int.parse(number), action);
+    return Column(
+        key: ValueKey(number),
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Divider(),
+          Row(children: [
+            Expanded(
+                child: Text('观看者 $number · $address',
+                    style: const TextStyle(fontWeight: FontWeight.w600))),
+            if (pending) ...[
+              TextButton(onPressed: () => act(0), child: const Text('拒绝')),
+              FilledButton(onPressed: () => act(1), child: const Text('允许观看'))
+            ] else
+              TextButton(
+                  onPressed: () => act(2),
+                  child: Text('断开连接', style: TextStyle(color: colors.error)))
+          ]),
+          Text(
+              pending
+                  ? '请求观看 · 30 秒后过期'
+                  : phase == 'connecting'
+                      ? '正在连接…'
+                      : '$route · $encoder\n$video · 延迟 $delay · 观看 $duration',
+              style: TextStyle(
+                  fontSize: 13,
+                  color: muted,
+                  fontFeatures: const [ui.FontFeature.tabularFigures()])),
+          const SizedBox(height: 10),
+        ]);
+  }
+
+  Widget sessionPage() {
     final live = state == 'sharing';
-    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      if (state == 'waiting') ...[
-        heading('等待观看请求', '将分享 ID 发给对方。你允许观看后才会开始传输画面。',
-            icon: Icons.schedule_outlined),
-        Container(
-            padding: const EdgeInsets.fromLTRB(18, 12, 10, 12),
-            decoration: BoxDecoration(
-                color: colors.surfaceContainer,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: colors.outlineVariant)),
-            child: Row(children: [
-              Expanded(
-                  child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      alignment: Alignment.centerLeft,
-                      child: SelectableText(
-                          detail
-                              .replaceAllMapped(
-                                  RegExp(r'\d{3}'), (m) => '${m[0]} ')
-                              .trim(),
-                          style: TextStyle(
-                              fontSize: 38,
-                              letterSpacing: 2,
-                              color: colors.primary,
-                              fontWeight: FontWeight.w700,
-                              fontFeatures: const [
-                                ui.FontFeature.tabularFigures()
-                              ])))),
-              TextButton.icon(
-                  onPressed: () {
-                    Clipboard.setData(ClipboardData(text: detail));
-                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-                        content: Text('已复制分享 ID'),
-                        duration: Duration(seconds: 1)));
-                  },
-                  icon: const Icon(Icons.copy_outlined, size: 18),
-                  label: const Text('复制分享 ID'))
-            ])),
-        const SizedBox(height: 20),
-        screenSelector(),
-      ] else if (live) ...[
-        if (paused)
-          heading('已暂停分享', '连接已保留。点击「继续分享」才会发送所选画面。',
-              icon: Icons.pause_circle_outline)
+    final viewers = people;
+    final count =
+        viewers.where((row) => row[1] == 'direct' || row[1] == 'relay').length;
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      if (live) ...[
+        Row(children: [
+          Expanded(
+              child: Text(paused ? '已暂停分享' : '正在分享',
+                  style: const TextStyle(
+                      fontSize: 22, fontWeight: FontWeight.bold))),
+          sharingButton()
+        ]),
+        Text(policy,
+            style: TextStyle(
+                fontSize: 13, color: automatic ? colors.error : muted)),
+        const SizedBox(height: 10),
+        if (detail == 'legacy')
+          const Text('当前服务器仅支持单人观看，请升级到 0.3.0。')
+        else if (detail == 'offline')
+          const Text('服务器注册中断，暂时无法接收新请求。')
         else
-          heading(
-              '正在分享${screen?.label ?? '屏幕'}',
-              switchingTo == null
-                  ? '1 人正在观看 · $route · 加密传输'
-                  : '正在切换到 ${profiles[switchingTo!].name} · 加密传输',
-              icon: Icons.screen_share_outlined),
+          Container(
+              padding: const EdgeInsets.fromLTRB(18, 12, 10, 12),
+              decoration: BoxDecoration(
+                  color: colors.surfaceContainer,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: colors.outlineVariant)),
+              child: Row(children: [
+                Expanded(
+                    child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: SelectableText(
+                            detail
+                                .replaceAllMapped(
+                                    RegExp(r'\d{3}'), (m) => '${m[0]} ')
+                                .trim(),
+                            style: TextStyle(
+                                fontSize: 38,
+                                letterSpacing: 2,
+                                color: colors.primary,
+                                fontWeight: FontWeight.w700,
+                                fontFeatures: const [
+                                  ui.FontFeature.tabularFigures()
+                                ])))),
+                TextButton.icon(
+                    onPressed: () {
+                      Clipboard.setData(ClipboardData(text: detail));
+                      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                          content: Text('已复制分享 ID'),
+                          duration: Duration(seconds: 1)));
+                    },
+                    icon: const Icon(Icons.copy_outlined, size: 18),
+                    label: const Text('复制分享 ID'))
+              ])),
+        if (RegExp(r'^\d{9}$').hasMatch(detail))
+          RoomLink(selected!.roomUrl(detail)),
+        const SizedBox(height: 14),
         screenSelector(),
       ] else ...[
         const LinearProgressIndicator(),
@@ -1228,7 +1555,14 @@ class _HomeState extends State<Home> {
         FilledButton.icon(
             onPressed: () => end(),
             icon: const Icon(Icons.close),
-            label: Text(state == 'waiting' ? '取消分享' : '取消连接'))
+            label: const Text('取消连接')),
+      if (live) ...[
+        const SizedBox(height: 18),
+        Text(
+            '正在观看 $count / $capacity${viewers.length > count ? ' · ${viewers.length - count} 人等待中' : ''}',
+            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+        for (final row in viewers.reversed) audienceRow(row),
+      ]
     ]);
   }
 
@@ -1429,8 +1763,7 @@ class _HomeState extends State<Home> {
                                           style:
                                               TextStyle(color: colors.error))))
                           ]))))),
-      if ((state == 'sharing' ? profiles[sessionNode] : selected)
-          case final ServerProfile server
+      if (selected case final ServerProfile server
           when state != 'settings' && state != 'profiles')
         Container(
             decoration: BoxDecoration(

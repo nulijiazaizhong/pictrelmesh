@@ -2,6 +2,7 @@ const rates = [15, 24, 30, 60, 90, 120, 144];
 const heights = [540, 720, 1080, 1440, 2160];
 const bitrates = [900000, 2000000, 5000000, 9000000, 18000000];
 const ping = 255;
+const reportTag = 'PMSTAT01';
 const jpegFlag = 0x80;
 const bytes = new TextEncoder();
 const text = new TextDecoder();
@@ -48,7 +49,7 @@ export function secureLink(ws, host, pair, session, peer, start) {
       if (data.length < 9) throw Error('画面数据不完整');
       stream.receive(data);
     },
-    toggle() { return stream.toggle(); },
+    refresh() { stream?.refresh(); },
     close() {
       stream?.close();
       sodium.memzero(keys.sharedRx);
@@ -86,15 +87,34 @@ function layoutPacket(tiles, request) {
   return join([ping, ...bytes.encode('PMSCRN01'), ...request.subarray(1)], payload);
 }
 
-export function capture(videos, send, fail, ws) {
+export function capture(videos, send, fail, ws, room, viewer) {
   const canvas = document.createElement('canvas');
   const ctx = canvas.getContext('2d', { alpha: false });
   if (!ctx) throw Error('无法创建采集画布');
   const pending = new Map();
-  let encoder, epoch, paused = false, blank = false, config, next = 0, frames = 0;
+  let encoder, epoch, blank = false, config, next = 0, frames = 0;
   let software = false, unavailable = false, generation = 0, encodeTimer;
-  let layout = arrange(videos), screen = 0;
+  let layout = arrange(videos), screen = 0, announced;
+  function sendFrame(packet) {
+    send(packet);
+    if (room.paused || ws.readyState !== WebSocket.OPEN) return;
+    const now = performance.now();
+    const {width, height} = canvas;
+    const sent = viewer.sent;
+    if (!sent || sent.width !== width || sent.height !== height || now - sent.time >= 2000) {
+      viewer.sent = {width, height, frames: 0, start: now, time: now};
+      return;
+    }
+    sent.time = now;
+    sent.frames++;
+    if (now - sent.start >= 1000) {
+      sent.fps = Math.round(sent.frames * 1000 / (now - sent.start));
+      sent.start = now;
+      sent.frames = 0;
+    }
+  }
   function reset() {
+    viewer.sent = viewer.sample = null;
     generation++;
     clearTimeout(encodeTimer);
     if (encoder && encoder.state !== 'closed') encoder.close();
@@ -110,7 +130,9 @@ export function capture(videos, send, fail, ws) {
     software = true;
   }
   function setup(width, height, preset, fps) {
-    const level = width * height <= 1920 * 1080 ? '2a' : '34';
+    const blocks = Math.ceil(width / 16) * Math.ceil(height / 16);
+    const timebase = blocks * fps > 2073600 ? 60 : fps;
+    const level = blocks <= 8704 && blocks * timebase <= 522240 ? '2a' : '34';
     const active = generation;
     encoder = new VideoEncoder({
       output(chunk) {
@@ -122,7 +144,7 @@ export function capture(videos, send, fail, ws) {
             const packet = new Uint8Array(9 + chunk.byteLength);
             packet.set(request);
             chunk.copyTo(packet.subarray(9));
-            send(packet);
+            sendFrame(packet);
             clearTimeout(encodeTimer);
             if (pending.size) encodeTimer = setTimeout(retryEncoder, 1200);
             break;
@@ -132,9 +154,9 @@ export function capture(videos, send, fail, ws) {
       },
       error: () => { if (generation === active) retryEncoder(); }
     });
-    encoder.configure({ codec: `avc1.4200${level}`, width, height, framerate: Math.min(fps, 60),
-      hardwareAcceleration: software ? 'prefer-software' : 'no-preference',
-      bitrate: Math.round(bitrates[preset] * Math.max(1, Math.sqrt(fps / 30))),
+    encoder.configure({ codec: `avc1.4200${level}`, width, height, framerate: timebase,
+      hardwareAcceleration: software ? 'prefer-software' : 'prefer-hardware',
+      bitrate: Math.round(bitrates[preset] * Math.max(1, Math.sqrt(fps / 30)) * timebase / fps),
       latencyMode: 'realtime', avc: { format: 'annexb' } });
   }
   async function snapshot(stamp) {
@@ -143,7 +165,7 @@ export function capture(videos, send, fail, ws) {
       const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.74));
       const data = new Uint8Array(await blob.arrayBuffer());
       if (generation !== active) return;
-      send(join(pending.get(stamp), data));
+      sendFrame(join(pending.get(stamp), data));
       pending.delete(stamp);
     } catch {
       if (generation === active) fail('兼容模式生成画面失败，请重新选择分享内容。');
@@ -151,12 +173,22 @@ export function capture(videos, send, fail, ws) {
   }
   return {
     receive(data) {
+      if (data.length === 17 && data[0] === ping && text.decode(data.subarray(1,9)) === reportTag) {
+        const report = new DataView(data.buffer, data.byteOffset);
+        const [width, height, fps, rtt] = [9, 11, 13, 15].map(i => report.getUint16(i, true));
+        if (width && height && width <= 3840 && height <= 2160) {
+          viewer.sample = {width, height, fps, rtt, time: performance.now()};
+        }
+        return;
+      }
+      const paused = room.paused;
       if (data.length !== 9 && data.length !== 10) throw Error('无效观看请求');
       if (data[0] === ping) return send(data);
       const jpeg = !!(data[0] & jpegFlag);
-      const preset = data[0] & 15, rate = rates[(data[0] & 127) >> 4];
-      if (!heights[preset] || !rate) throw Error('无效画质');
-      const fps = jpeg ? Math.min(10, rate) : rate;
+      const requested = data[0] & 15, rate = rates[(data[0] & 127) >> 4];
+      if (!heights[requested] || !rate) throw Error('无效画质');
+      const preset = Math.min(requested, room.quality);
+      const fps = Math.min(rate, rates[room.rate], jpeg ? 10 : 144);
       const height = jpeg ? Math.min(720, heights[preset]) : heights[preset];
       const request = data.slice(0, 9);
       const selected = data[9] || 0;
@@ -166,12 +198,18 @@ export function capture(videos, send, fail, ws) {
       if (epoch !== number(data) || resized) {
         reset();
         epoch = number(data);
+        announced = undefined;
         screen = selected;
         config = data[0];
         unavailable = false;
         if (resized) layout = arrange(videos);
+        send(new Uint8Array([ping, ...bytes.encode(reportTag)]));
         if (videos.length > 1) send(layoutPacket(layout.tiles, request));
         if (!jpeg) send(join([ping, ...bytes.encode('PMJPEG01')], request.subarray(1)));
+      }
+      if (announced !== rates[room.rate]) {
+        announced = rates[room.rate];
+        send(new Uint8Array([ping, ...bytes.encode('PMFPS001'), ...request.subarray(1), announced]));
       }
       const now = performance.now();
       if (!paused && frames === 0 && !pending.size) {
@@ -206,7 +244,8 @@ export function capture(videos, send, fail, ws) {
           ctx.drawImage(tile.video, tile.x * width / w, tile.y * rows / h, tile.w * width / w, tile.h * rows / h);
         }
       }
-      next = Math.max(next, now - 300 / fps) + 1000 / fps;
+      const period = 1000 / fps;
+      next = Math.max(next, now - (fps > 60 ? period : period * 0.3)) + period;
       const stamp = Math.round(now * 1000);
       pending.set(stamp, request);
       if (jpeg) return snapshot(stamp);
@@ -222,12 +261,7 @@ export function capture(videos, send, fail, ws) {
       } catch { retryEncoder(); }
       finally { frame.close(); }
     },
-    toggle() {
-      reset();
-      paused = !paused;
-      for (const video of videos) video.srcObject.getVideoTracks()[0].enabled = !paused;
-      return paused;
-    },
+    refresh: reset,
     close: reset
   };
 }
@@ -247,9 +281,9 @@ export function render(ui, send, fail) {
   const ctx = canvas.getContext('2d', { alpha: false });
   if (!ctx) throw Error('无法创建观看画布');
   let epoch = 0n, request, clock, decoder, layout = '', waiting = 0, blank = false;
-  let frames = 0, last = performance.now(), rtt, baseline = 150, rate;
+  let frames = 0, last = performance.now(), rtt, baseline, rate, hostFps, firstFrame = true;
   let software = false, jpeg = false, supportsJpeg = false, paused = false, drawing = false;
-  let deadline, attempts = 0, stage;
+  let deadline, attempts = 0, stage, reporting = false;
 
   function stopDecoder() {
     if (decoder && decoder.state !== 'closed') decoder.close();
@@ -264,7 +298,7 @@ export function render(ui, send, fail) {
   function recover(reason) {
     if (paused || !clock) return;
     if (attempts >= 2 || jpeg) {
-      clearInterval(clock);
+      clearTimeout(clock);
       clock = null;
       stopDecoder();
       show(`${reason}。请确认分享端仍在采集，或切换画质后重试。`, true);
@@ -285,12 +319,22 @@ export function render(ui, send, fail) {
   function paint(frame, w, h) {
     if (w > 3840 || h > 2160 || !w || !h) return fail('画面尺寸超限');
     if (canvas.width !== w || canvas.height !== h) {
+      firstFrame = true;
       canvas.width = w;
       canvas.height = h;
     }
     ctx.drawImage(frame, 0, 0);
     overlay.hidden = true;
-    frames++;
+    const now = performance.now();
+    if (firstFrame) {
+      firstFrame = false;
+      last = now;
+      frames = 0;
+      reportFrameRate(65535);
+    } else {
+      frames++;
+      if (now - last >= 1000) sample();
+    }
     attempts = 0;
     stage = '未收到新画面';
     deadline = performance.now() + 6000;
@@ -334,19 +378,33 @@ export function render(ui, send, fail) {
     } catch { recover('H.264 解码失败'); }
   }
   function start() {
-    clearInterval(clock);
+    clearTimeout(clock);
     stopDecoder();
     waiting = 0;
+    firstFrame = true;
     blank = false;
     stage = '尚未收到视频数据';
     deadline = performance.now() + (attempts ? 4500 : 3000);
-    rate = jpeg ? 10 : rates[fps.selectedIndex];
+    hostFps = undefined;
     const screen = Number(display.value);
     const preset = (fps.selectedIndex << 4) | quality.selectedIndex;
     request = header(jpeg ? preset | jpegFlag : preset, ++epoch, screen ? 10 : 9);
     if (screen) request[9] = screen;
-    clock = setInterval(pull, 1000 / rate);
+    schedule(jpeg ? 10 : rates[fps.selectedIndex]);
     pull();
+  }
+  function schedule(target) {
+    clearTimeout(clock);
+    rate = target;
+    const period = 1000 / rate;
+    let due = performance.now() + period;
+    function tick() {
+      const now = performance.now();
+      due = Math.max(due + period, now + period / 2);
+      clock = setTimeout(tick, Math.round(due - now));
+      pull();
+    }
+    clock = setTimeout(tick, Math.round(period));
   }
   function select() {
     attempts = 0;
@@ -358,20 +416,33 @@ export function render(ui, send, fail) {
   }
   function pull() {
     if (!clock) return;
-    const windowSize = Math.ceil(rate * baseline / 1000) + (rtt > baseline + 20 ? 0 : 2);
-    const limit = jpeg ? 2 : Math.max(2, Math.min(16, windowSize));
+    const base = Math.min(250, baseline ?? 0);
+    const windowSize = Math.ceil(rate * base / 1000) + (rtt > base + 20 ? 0 : 2);
+    const limit = jpeg ? 2 : Math.max(2, Math.min(38, windowSize));
     if (waiting < limit && !drawing && (!decoder || decoder.decodeQueueSize < (canvas.width ? 3 : 8))) {
       send(request);
       waiting++;
     }
   }
+  function reportFrameRate(measured) {
+    if (!reporting || !canvas.width || paused) return;
+    const report = new Uint8Array(17);
+    report.set([ping, ...bytes.encode(reportTag)]);
+    const view = new DataView(report.buffer);
+    [canvas.width, canvas.height, measured, rtt ?? 65535].forEach((value, i) => view.setUint16(9 + 2 * i, value, true));
+    send(report);
+  }
   function sample() {
     const now = performance.now();
+    if (now - last < 500) return;
     send(header(ping, BigInt(Math.round(now * 1000))));
     const size = canvas.width ? ` · ${canvas.width}×${canvas.height}` : '';
     if (clock && !paused && !document.hidden && now >= deadline) recover(stage);
+    const measured = Math.round(frames * 1000 / (now - last)) || 0;
+    if (!firstFrame) reportFrameRate(measured);
     const mode = jpeg ? '兼容' : software ? '软解' : '中转';
-    stats.textContent = `${mode} · ${rtt === undefined ? '测量中' : `${rtt} ms`}${size} · ${Math.round(frames * 1000 / (now - last)) || 0} FPS`;
+    const cap = !jpeg && hostFps < rates[fps.selectedIndex] ? ` · 分享端上限 ${hostFps} FPS` : '';
+    stats.textContent = `${mode} · ${rtt === undefined ? '测量中' : `${rtt} ms`}${size} · ${measured} FPS${cap}`;
     frames = 0;
     last = now;
   }
@@ -391,16 +462,23 @@ export function render(ui, send, fail) {
   display.hidden = true;
   canvas.width = 0;
   select();
-  sample();
+  stats.textContent = '测量中';
+  send(header(ping, BigInt(Math.round(performance.now() * 1000))));
   const meter = setInterval(sample, 1000);
   return {
     receive(data) {
       if (data[0] === ping) {
-        if (data.length === 9) {
+        if (data.length === 9 && text.decode(data.subarray(1)) === reportTag) reporting = true;
+        else if (data.length === 9) {
           rtt = Math.ceil(performance.now() - Number(number(data)) / 1000);
-          baseline = Math.min(baseline, rtt);
+          baseline = Math.min(baseline ?? rtt, rtt);
         } else if (data.length >= 17 && data.length <= 4113 && number(data.subarray(8)) === epoch) {
           const tag = text.decode(data.subarray(1, 9));
+          if (tag === 'PMFPS001' && data.length === 18 && rates.includes(data[17])) {
+            hostFps = data[17];
+            const target = Math.min(rates[fps.selectedIndex], hostFps);
+            if (clock && !jpeg && target !== rate) schedule(target);
+          }
           if (tag === 'PMJPEG01') supportsJpeg = typeof createImageBitmap === 'function';
           if (tag === 'PMSCRN01') screens(text.decode(data.subarray(17)));
           if (tag === 'PMPAUSE1' && clock) {
@@ -432,7 +510,7 @@ export function render(ui, send, fail) {
       decode(data.subarray(9));
     },
     close() {
-      clearInterval(clock);
+      clearTimeout(clock);
       clock = null;
       clearInterval(meter);
       quality.onchange = fps.onchange = display.onchange = ui.retry.onclick = null;

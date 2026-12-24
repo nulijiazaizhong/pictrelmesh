@@ -133,9 +133,9 @@ impl Server {
         );
         let mut ws = timeout(WAIT, upgrade).await??;
         let command = timeout(WAIT, text(&mut ws)).await??;
-        let sk = box_::gen_keypair().1;
         let mut req;
-        let host = command.starts_with("share ");
+        let sk;
+        let host = command.starts_with("attach ");
         if let Some(input) = command.strip_prefix("share ") {
             let Some(token) = &self.web_token else {
                 return notify(&mut ws, "error 管理员尚未启用网页分享").await;
@@ -152,16 +152,27 @@ impl Server {
                     }
                 }
             }).await??;
-            let key = media_key(start.strip_prefix("start ").context("expected start")?)?;
-            let invite = self.wait_for_viewer(&mut ws, addr, sk.public_key()).await?;
-            notify(&mut ws, &format!("request {}", invite.public_endpoint)).await?;
+            ensure!(start == "room");
+            return self.serve_room(&mut ws, addr).await;
+        } else if let Some(input) = command.strip_prefix("attach ") {
+            let (id, rest) = input.split_once(' ').context("expected room")?;
+            let (session, key) = rest.split_once(' ').context("expected invitation")?;
+            sk = self
+                .peers
+                .lock()
+                .unwrap()
+                .get(id)
+                .filter(|peer| peer.until > Instant::now())
+                .and_then(|peer| peer.web.as_ref())
+                .context("room closed")?
+                .1
+                .clone();
             req = message(Kind::PunchHoleSent(Default::default()));
-            req.session = invite.session;
-            if matches!(timeout(Duration::from_secs(30), text(&mut ws)).await, Ok(Ok(v)) if v == "allow")
-            {
-                req.media_key = key;
-            }
+            req.session = STANDARD.decode(session)?;
+            ensure!(req.session.len() == 24);
+            req.media_key = media_key(key)?;
         } else {
+            sk = std::sync::Arc::new(box_::gen_keypair().1);
             let (id, key) = command
                 .strip_prefix("view ")
                 .and_then(|v| v.split_once(' '))
@@ -172,13 +183,8 @@ impl Server {
             req.media_key = media_key(key)?;
         }
         req.challenge = token();
-        let rejected = req.media_key.is_empty();
         let (tx, rx) = oneshot::channel();
         let negotiate = self.negotiate(Channel::Browser(addr, tx), sk.public_key(), req);
-        if rejected {
-            timeout(WAIT, negotiate).await??;
-            return notify(&mut ws, "error 本次观看请求已拒绝或超时").await;
-        }
         let answer = tokio::select! {
             reply = timeout(Duration::from_secs(40), async {
                 negotiate.await?;
@@ -218,15 +224,11 @@ impl Server {
         Ok(())
     }
 
-    async fn wait_for_viewer(
-        &self,
-        ws: &mut Browser,
-        address: SocketAddr,
-        pk: Public,
-    ) -> Result<Msg> {
-        let (tx, mut rx) = mpsc::channel(1);
+    async fn serve_room(&self, ws: &mut Browser, address: SocketAddr) -> Result<()> {
+        let (pk, sk) = box_::gen_keypair();
+        let (tx, mut rx) = mpsc::channel(16);
         let id = (100_000_000 + randombytes_uniform(900_000_000)).to_string();
-        let limit = Duration::from_secs(600);
+        let limit = Duration::from_secs(65);
         {
             let mut peers = self.peers.lock().unwrap();
             ensure!(peers.len() < 10000 && !peers.contains_key(&id));
@@ -235,7 +237,8 @@ impl Server {
                 Peer {
                     pk,
                     address,
-                    web: Some(tx),
+                    web: Some((tx, std::sync::Arc::new(sk))),
+                    room: true,
                     until: Instant::now() + limit,
                 },
             );
@@ -243,20 +246,46 @@ impl Server {
         let wait = async {
             notify(ws, &format!("waiting {id}")).await?;
             let mut heartbeat = tokio::time::interval(Duration::from_secs(20));
+            let mut last_pong = Instant::now();
             loop {
                 tokio::select! {
-                    invite = rx.recv() => return invite.context("expired"),
-                    _ = heartbeat.tick() => ws.send(Message::Ping(Default::default())).await?,
-                    msg = ws.next() => ensure!(matches!(msg, Some(Ok(Message::Pong(_)))), "browser gone"),
+                    invite = rx.recv() => {
+                        let invite = invite.context("expired")?;
+                        notify(ws, &format!("request {} {}", STANDARD.encode(invite.session), invite.public_endpoint)).await?;
+                    }
+                    _ = heartbeat.tick() => {
+                        ensure!(last_pong.elapsed() < limit, "room heartbeat expired");
+                        self.peers.lock().unwrap().get_mut(&id).filter(|p|p.pk==pk).context("expired")?.until=Instant::now()+limit;
+                        timeout(WAIT, ws.send(Message::Ping(Default::default()))).await??;
+                    }
+                    msg = ws.next() => match msg {
+                        Some(Ok(Message::Pong(_))) => last_pong = Instant::now(),
+                        Some(Ok(Message::Text(t))) if t.len() <= 64 => {
+                            let (action, session) = t.split_once(' ').context("expected decision")?;
+                            ensure!(matches!(action,"deny"|"full"));
+                            let mut req=message(Kind::PunchHoleSent(Default::default()));
+                            req.challenge=token();
+                            req.session=STANDARD.decode(session)?;
+                            req.full=action=="full";
+                            let (tx, _) = oneshot::channel();
+                            // A late rejection can race the viewer closing its connection.
+                            let _ = self.negotiate(Channel::Browser(address,tx),pk,req).await;
+                        }
+                        _ => break Ok::<_, anyhow::Error>(()),
+                    }
                 }
             }
         };
-        let result = timeout(limit, wait).await;
+        let result = wait.await;
+        self.pending
+            .lock()
+            .unwrap()
+            .retain(|_, request| request.pk != pk);
         let mut peers = self.peers.lock().unwrap();
         if peers.get(&id).is_some_and(|peer| peer.pk == pk) {
             peers.remove(&id);
         }
-        result?
+        result
     }
 
     async fn web_relay(&self, sk: &Secret, session: &[u8]) -> Result<Wire> {

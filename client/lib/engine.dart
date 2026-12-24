@@ -30,8 +30,12 @@ class Engine {
       int Function(Pointer<Utf8>, int)>('mesh_select_display');
   bool selectDisplay(String layout, int handle) => using((arena) =>
       _selectDisplay(layout.toNativeUtf8(allocator: arena), handle) == 1);
-  late final decide = _lib
-      .lookupFunction<Void Function(Int32), void Function(int)>('mesh_decide');
+  String viewers() => utf8.decode(_buf.asTypedList(_poll(_buf, 4096, 5)));
+  late final viewerAction = _lib.lookupFunction<Void Function(Uint32, Int32),
+      void Function(int, int)>('mesh_viewer_action');
+  late final shareSettings = _lib.lookupFunction<
+      Int32 Function(Int32, Int32, Int32, Int32),
+      int Function(int, int, int, int)>('mesh_share_settings');
   late final preferences = _lib.lookupFunction<
       Void Function(Int32, Int32, Int32),
       void Function(int, int, int)>('mesh_preferences');

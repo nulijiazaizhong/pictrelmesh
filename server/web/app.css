@@ -48,6 +48,23 @@ h1 { font-size: 26px; margin: 0; }
 .actions button { flex: 1; min-height: 48px; }
 #notice { color: var(--error); min-height: 24px; margin-bottom: 0; }
 #source:empty { display: none; }
+article:has(#controls:not([hidden])) { width: min(100%, 560px); padding-block: 24px; }
+#controls, #audience { border-top: 1px solid var(--line); padding-top: 16px; }
+#audience { margin-top: 20px; }
+#controls label, #policy { font-size: 14px; }
+.limits { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.limits select { display: block; margin-top: 6px; width: 100%; padding-inline: 4px; }
+.auto { display: flex; align-items: center; gap: 8px; margin-top: 12px; cursor: pointer; min-height: 36px; }
+#automatic { margin: 0; height: 18px; width: 18px; min-height: 0; accent-color: var(--accent); }
+#policy { margin: 0 0 18px; }
+#controls:has(#automatic:checked) #policy { color: var(--error); }
+#audience h2 { font-size: 17px; margin: 0; }
+#people { margin: 0; padding: 0; }
+#people li { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding-block: 14px; border-bottom: 1px solid var(--line); }
+#people span { flex: 1 1 225px; overflow-wrap: anywhere; font-weight: 600; }
+#people small { display: block; color: var(--sub); font-weight: 400; font-size: 14px; font-variant-numeric: tabular-nums; }
+#people button { padding-inline: 10px; font-size: 14px; }
+#source, #detail { margin-block: 8px 14px; }
 #picker { display: grid; gap: 10px; margin-bottom: 10px; }
 #picker button { min-height: 50px; }
 #selection { margin-bottom: 20px; }

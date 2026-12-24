@@ -1,5 +1,5 @@
 use crate::{
-    gdi::{Capturer, Selection},
+    gdi::{Capturer, NvEncoder, Selection},
     nodes::{self, Event, Switch},
     App,
 };
@@ -57,15 +57,21 @@ impl Preset {
     fn fps(self) -> u32 {
         u32::from(RATES[usize::from(self.0 >> 4)])
     }
+    fn limited(self, limit: Self) -> Self {
+        Self((self.0 & 0xf0).min(limit.0 & 0xf0) | (self.0 & 15).min(limit.0 & 15))
+    }
     fn period(self) -> Duration {
         Duration::from_secs_f64(1.0 / self.fps() as f64)
+    }
+    fn bitrate(self) -> u32 {
+        let base = PROFILES[self.quality()].1;
+        (base as f64 * (self.fps() as f64 / 30.0).sqrt().max(1.0)) as u32
     }
     fn encoder(self) -> Result<Encoder> {
         // OpenH264 caps its rate-control timebase at 60. The session clock drives each encode call.
         let fps = self.fps();
         let timebase = fps.min(60);
-        let base = PROFILES[self.quality()].1;
-        let target = (base as f64 * (fps as f64 / 30.0).sqrt().max(1.0)) as u32;
+        let target = self.bitrate();
         let budget = (u64::from(target) * u64::from(timebase) / u64::from(fps)) as u32;
         let config = EncoderConfig::new()
             .bitrate(BitRate::from_bps(budget))
@@ -276,28 +282,58 @@ impl Links {
     }
 }
 
-struct Capture {
-    screen: Capturer,
-    encoder: Encoder,
-    image: YUVBuffer,
+enum Codec {
+    Nvidia(NvEncoder),
+    Software(Box<Encoder>, YUVBuffer),
 }
+
+impl Codec {
+    fn software(preset: Preset, screen: &Capturer) -> Result<Self> {
+        Ok(Self::Software(
+            Box::new(preset.encoder()?),
+            YUVBuffer::new(screen.size.0, screen.size.1),
+        ))
+    }
+}
+
+struct Capture {
+    codec: Codec,
+    screen: Capturer,
+}
+
 impl Capture {
     fn new(preset: Preset, source: Arc<Selection>) -> Result<Self> {
         let screen = Capturer::new(PROFILES[preset.quality()].0, source)?;
-        let encoder = preset.encoder()?;
-        let image = YUVBuffer::new(screen.size.0, screen.size.1);
-        Ok(Self {
-            screen,
-            encoder,
-            image,
-        })
+        let codec = match NvEncoder::new(&screen, preset.fps(), preset.bitrate()) {
+            Some(hw) => Codec::Nvidia(hw),
+            None => Codec::software(preset, &screen)?,
+        };
+        Ok(Self { codec, screen })
     }
-    fn encode_into(&mut self, out: &mut Vec<u8>) -> Result<()> {
+    fn encode_into(
+        &mut self,
+        preset: Preset,
+        key: bool,
+        out: &mut Vec<u8>,
+    ) -> Result<&'static str> {
+        if let Codec::Nvidia(hw) = &mut self.codec {
+            let header = out.len();
+            if hw.encode(&mut self.screen, key, out)? {
+                return Ok(hw.name());
+            }
+            out.truncate(header);
+            self.codec = Codec::software(preset, &self.screen)?;
+        }
+        let Codec::Software(encoder, image) = &mut self.codec else {
+            unreachable!()
+        };
+        if key {
+            encoder.force_intra_frame();
+        }
         let size = self.screen.size;
-        self.image
-            .read_bgra8(BgraSliceU8::new(self.screen.frame()?, size));
-        self.encoder.encode(&self.image)?.write_vec(out);
-        Ok(())
+        image.read_bgra8(BgraSliceU8::new(self.screen.frame()?, size));
+        encoder.encode(&*image)?.write_vec(out);
+        Ok("cpu")
     }
 }
 
@@ -314,6 +350,8 @@ struct Request {
 }
 
 const SCREENS: &[u8; 9] = b"\xffPMSCRN01";
+const STATS: &[u8; 9] = b"\xffPMSTAT01";
+const FPS_LIMIT: &[u8; 9] = b"\xffPMFPS001";
 
 struct View {
     epoch: u64,
@@ -340,14 +378,21 @@ fn black_frame(job: Request) -> Result<Vec<u8>> {
     Ok(packet)
 }
 
+struct EncodedFrame {
+    job: Request,
+    data: Vec<u8>,
+    encoder: &'static str,
+    size: (usize, usize),
+}
+
 fn encode_frames(
-    mut jobs: mpsc::Receiver<Option<(Request, Arc<Selection>)>>,
-    output: mpsc::Sender<Result<(Request, Vec<u8>)>>,
+    mut jobs: mpsc::Receiver<Option<(Request, Arc<Selection>, Preset)>>,
+    output: mpsc::Sender<Result<EncodedFrame>>,
 ) {
     // DXGI/GDI resources stay on their owning thread. Only the network loop touches the sockets.
     let mut encoder: Option<(Request, Capture)> = None;
     while let Some(input) = jobs.blocking_recv() {
-        let Some((job, source)) = input else {
+        let Some((job, source, limit)) = input else {
             encoder = None;
             continue;
         };
@@ -355,22 +400,25 @@ fn encode_frames(
             break;
         }
         let frame = (|| -> Result<_> {
+            let preset = job.preset.limited(limit);
             if encoder.as_ref().is_some_and(|(prev, capture)| {
-                prev.preset != job.preset || !Arc::ptr_eq(&capture.screen.source, &source)
+                prev.preset != preset || !Arc::ptr_eq(&capture.screen.source, &source)
             }) {
                 encoder = None;
             }
             if encoder.is_none() {
-                encoder = Some((job, Capture::new(job.preset, source)?));
+                encoder = Some((job, Capture::new(preset, source)?));
             }
             let (prev, capture) = encoder.as_mut().context("采集初始化失败")?;
-            if job.epoch != prev.epoch {
-                capture.encoder.force_intra_frame();
-            }
-            *prev = job;
             let mut data = job.header();
-            capture.encode_into(&mut data)?;
-            Ok((job, data))
+            let encoder = capture.encode_into(preset, job.epoch != prev.epoch, &mut data)?;
+            *prev = Request { preset, ..job };
+            Ok(EncodedFrame {
+                job,
+                data,
+                encoder,
+                size: capture.screen.size,
+            })
         })();
         if output.blocking_send(frame).is_err() {
             break;
@@ -378,7 +426,7 @@ fn encode_frames(
     }
 }
 
-pub async fn capture(mut links: Links, app: &App) -> Result<()> {
+pub async fn capture(mut links: Links, app: &App, id: u32) -> Result<()> {
     let (jobs, input) = mpsc::channel(1);
     let (output, mut frames) = mpsc::channel(1);
     tokio::task::spawn_blocking(move || encode_frames(input, output));
@@ -388,6 +436,7 @@ pub async fn capture(mut links: Links, app: &App) -> Result<()> {
     let mut paused_at = None;
     let mut view: Option<View> = None;
     let mut next_due = Instant::now();
+    let mut announced = None;
     let mut switch = Switch::default();
     loop {
         tokio::select! {
@@ -400,12 +449,14 @@ pub async fn capture(mut links: Links, app: &App) -> Result<()> {
                 }
             }
             frame=frames.recv()=>{
-                let (job,data)=frame.context("视频编码线程已停止")??;
+                let EncodedFrame{job,data,encoder,size}=frame.context("视频编码线程已停止")??;
                 let source=busy.take().context("缺少采集屏幕")?;
                 if active==Some(job) {
                     let current=app.display.lock().unwrap().as_ref().is_some_and(|s|Arc::ptr_eq(s,&source));
                     // Retire the outstanding request without sending pixels from the previous screen.
-                    links.send(job.route,if current {&data} else {&data[..9]}).await;
+                    if links.send(job.route,if current {&data} else {&data[..9]}).await && current && data.len()>9 {
+                        app.room.lock().unwrap().sent(id,encoder,size);
+                    }
                 }
             }
             packet=links.next()=>{
@@ -435,6 +486,13 @@ pub async fn capture(mut links: Links, app: &App) -> Result<()> {
                     }
                     continue;
                 }
+                if request.len()==17 && request.starts_with(STATS) {
+                    if active.is_some_and(|job|job.route==i){
+                        let values=std::array::from_fn(|n|u16::from_le_bytes([request[9+n*2],request[10+n*2]]));
+                        app.room.lock().unwrap().report(id,values);
+                    }
+                    continue;
+                }
                 ensure!(matches!(request.len(),9|10),"会话只允许观看");
                 if request[0]==PING {links.send(i,&request).await; continue;}
                 let job=Request{route:i,preset:Preset::parse(request[0])?,epoch:number(&request),screen:request.get(9).copied().unwrap_or(0)};
@@ -446,18 +504,34 @@ pub async fn capture(mut links: Links, app: &App) -> Result<()> {
                     active=Some(job);
                     pending=None;
                     next_due=Instant::now();
-                    app.show(&format!("sharing {}",ROUTE[i]));
+                    app.room.lock().unwrap().connected(id,ROUTE[i]);
+                    links.send(i,STATS).await;
+                }
+                let limit=app.room.lock().unwrap().preset;
+                if announced!=Some((job.epoch,limit.fps())) {
+                    announced=Some((job.epoch,limit.fps()));
+                    let mut notice=FPS_LIMIT.to_vec();
+                    notice.extend(job.epoch.to_le_bytes());
+                    notice.push(limit.fps() as u8);
+                    links.send(i,&notice).await;
                 }
                 // A header-only reply retires a redundant pull before capture. Never drop encoded reference frames.
-                if pending.is_some() || Instant::now()+job.preset.period()/3 < next_due {
+                if pending.is_some() || Instant::now()+job.preset.limited(limit).period()/3 < next_due {
                     links.send(i,&request[..9]).await;
                 }else{pending=Some(job);}
             }
         }
         if busy.is_none() {
             if let Some(job) = pending.take() {
-                let period = job.preset.period();
-                next_due = next_due.max(Instant::now() - period / 3) + period;
+                let limit = app.room.lock().unwrap().preset;
+                let period = job.preset.limited(limit).period();
+                // Allow one frame of jitter at high rates without accumulating a backlog.
+                let slack = if period < Duration::from_millis(16) {
+                    period
+                } else {
+                    period / 3
+                };
+                next_due = next_due.max(Instant::now() - slack) + period;
                 let selected = app.display.lock().unwrap().clone();
                 if let Some(authorized) = selected {
                     let source = if let Some(current) = view
@@ -480,7 +554,7 @@ pub async fn capture(mut links: Links, app: &App) -> Result<()> {
                         });
                         source
                     };
-                    jobs.send(Some((job, source)))
+                    jobs.send(Some((job, source, limit)))
                         .await
                         .map_err(|_| anyhow!("无法提交采集请求"))?;
                     busy = Some(authorized);
@@ -558,8 +632,8 @@ impl Drop for TimerResolution {
     }
 }
 
-fn frame_clock(preset: Preset) -> tokio::time::Interval {
-    let period = preset.period();
+fn frame_clock(fps: u32) -> tokio::time::Interval {
+    let period = Duration::from_secs_f64(1.0 / f64::from(fps));
     let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     tick
@@ -585,14 +659,46 @@ impl PathTiming {
 
     fn window(&self, fps: u32) -> u32 {
         // Queueing delay must never increase the number of requests being queued.
-        let base = self.baseline_ms.unwrap_or(0).min(150);
+        let base = self.baseline_ms.unwrap_or(0).min(250);
         let network = (fps * base).div_ceil(1000);
         let congested = self.latest_ms.is_some_and(|ms| ms > base + 20);
-        (network + if congested { 0 } else { 2 }).clamp(2, 16)
+        (network + if congested { 0 } else { 2 }).clamp(2, 38)
     }
 
     fn display(&self) -> i64 {
         self.latest_ms.map_or(-1, i64::from)
+    }
+}
+
+// Legacy NVENC hosts signal Level 6.x for high refresh rates. OpenH264's
+// level table stops at 5.2, which covers the frame dimensions used here.
+fn compatible_sps(frame: &mut [u8]) {
+    if !frame.starts_with(&[0, 0, 1]) && !frame.starts_with(&[0, 0, 0, 1]) {
+        return;
+    }
+    let mut pos = 0;
+    while pos + 7 <= frame.len() {
+        let start = if frame.get(pos..pos + 4) == Some(&[0, 0, 0, 1]) {
+            4
+        } else if frame.get(pos..pos + 3) == Some(&[0, 0, 1]) {
+            3
+        } else {
+            pos += 1;
+            continue;
+        };
+        let nal = pos + start;
+        match frame[nal] & 31 {
+            1..=5 => break,
+            7 if frame.get(nal + 1) == Some(&66)
+                && frame
+                    .get(nal + 3)
+                    .is_some_and(|level| (60..=62).contains(level)) =>
+            {
+                frame[nal + 3] = 52
+            }
+            _ => (),
+        }
+        pos = nal + 1;
     }
 }
 
@@ -601,7 +707,7 @@ pub async fn render(mut links: Links, app: &App) -> Result<()> {
     let mut decoder = Decoder::new()?;
     let start = Instant::now();
     let mut sample = start;
-    let mut tick = frame_clock(Preferences::default().preset);
+    let mut tick = frame_clock(Preferences::default().preset.fps());
     let mut timing = [PathTiming::default(), PathTiming::default()];
     let mut epoch = 0u64;
     let mut inflight = 0;
@@ -609,6 +715,8 @@ pub async fn render(mut links: Links, app: &App) -> Result<()> {
     let mut meter = Meter::default();
     let mut switch = Switch::default();
     let mut checked = false;
+    let mut reporting = false;
+    let mut host_fps = 144u32;
     let mut previous_route = 0;
     let mut paused = false;
     let mut blank_next = false;
@@ -631,7 +739,7 @@ pub async fn render(mut links: Links, app: &App) -> Result<()> {
                 }
             }
             packet=links.next()=>{
-                let Some((i,data))=packet? else {return Ok(())};
+                let Some((i,mut data))=packet? else {return Ok(())};
                 if i==CANDIDATE {
                     if data==PROBE {
                         previous_route=app.preferences.lock().unwrap().route;
@@ -652,6 +760,17 @@ pub async fn render(mut links: Links, app: &App) -> Result<()> {
                             tick.reset_immediately();
                         }
                         app.nodes.lock().unwrap().fail("新节点无响应，已保留原线路");
+                    }
+                    continue;
+                }
+                if data==STATS {reporting=true;continue;}
+                if data.starts_with(FPS_LIMIT) {
+                    if data.len()==18 && data[9..17]==epoch.to_le_bytes() && RATES.contains(&data[17])
+                        && active.is_some_and(|(route,_,_)|route==i) {
+                        let requested=app.preferences.lock().unwrap().preset.fps();
+                        let previous=requested.min(host_fps);
+                        host_fps=u32::from(data[17]);
+                        if requested.min(host_fps)!=previous {tick=frame_clock(requested.min(host_fps));}
                     }
                     continue;
                 }
@@ -681,6 +800,7 @@ pub async fn render(mut links: Links, app: &App) -> Result<()> {
                 } else if number(&data)==epoch {
                     ensure!(active.is_some_and(|(route, preset, _)| route == i && preset == data[0]) && inflight>0,"无效画面");
                     inflight-=1;
+                    compatible_sps(&mut data[9..]);
                     if !meter.display(app,&mut decoder,&data[9..])? {continue;}
                     if paused != blank_next {
                         paused=blank_next;
@@ -702,7 +822,8 @@ pub async fn render(mut links: Links, app: &App) -> Result<()> {
                 let next = (i, prefs.preset.0, prefs.screen);
                 let changed=active!=Some(next);
                 if changed {
-                    tick=frame_clock(prefs.preset);
+                    host_fps=144;
+                    tick=frame_clock(prefs.preset.fps());
                     active=Some(next);
                     epoch+=1;
                     inflight=0;
@@ -714,7 +835,16 @@ pub async fn render(mut links: Links, app: &App) -> Result<()> {
                 }
                 let secs=sample.elapsed().as_secs_f64();
                 if secs>=1.0 || changed {
-                    if !changed {meter.sample(secs);}
+                    if !changed {
+                        meter.sample(secs);
+                        if reporting {
+                            let mut report=STATS.to_vec();
+                            for value in [meter.width as u16,meter.height as u16,meter.fps.round() as u16,timing[i].display() as u16] {
+                                report.extend(value.to_le_bytes());
+                            }
+                            links.send(i,&report).await;
+                        }
+                    }
                     sample=Instant::now();
                     for (route,path) in timing.iter_mut().enumerate(){
                         if links.paths[route].is_none() || path.outstanding.is_some() {
@@ -728,14 +858,14 @@ pub async fn render(mut links: Links, app: &App) -> Result<()> {
                         links.send(route,&msg).await;
                     }
                 }
-                let window=timing[i].window(prefs.preset.fps());
+                let window=timing[i].window(prefs.preset.fps().min(host_fps));
                 if inflight<window {
                     let mut request=vec![prefs.preset.0];
                     request.extend(epoch.to_le_bytes());
                     if prefs.screen != 0 {request.push(prefs.screen);}
                     if links.send(i,&request).await {inflight+=1;}
                 }
-                *app.stats.lock().unwrap()=format!("{} {} {} {} {} {:.1} {:.2} {} {} {:.1}",
+                *app.stats.lock().unwrap()=format!("{} {} {} {} {} {:.1} {:.2} {} {} {:.1} {host_fps}",
                     available,i,prefs.preset.quality(),timing[0].display(),timing[1].display(),meter.fps,meter.mbps,meter.width,meter.height,meter.decode_ms);
             }
         }
@@ -747,6 +877,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn high_refresh_window_covers_the_path_without_growing_on_congestion() {
+        let mut path = PathTiming::default();
+        assert_eq!(path.window(144), 2);
+        path.baseline_ms = Some(180);
+        assert_eq!(path.window(144), 28);
+        path.latest_ms = Some(280);
+        assert_eq!(path.window(144), 26);
+        path.baseline_ms = Some(500);
+        assert_eq!(path.window(144), 36);
+        path.baseline_ms = Some(20);
+        path.latest_ms = Some(20);
+        assert_eq!(path.window(144), 5);
+    }
+
+    #[test]
     fn presets_round_trip_and_reject_invalid_controls() {
         for quality in 0..5 {
             for fps in RATES {
@@ -756,6 +901,10 @@ mod tests {
                 assert_eq!(p.quality(), quality as usize);
             }
         }
+        let desktop = Preset::new(4, 24).unwrap();
+        let mobile = Preset::new(1, 60).unwrap();
+        assert_eq!(desktop.limited(mobile), Preset::new(1, 24).unwrap());
+        assert_eq!(mobile.limited(desktop), desktop.limited(mobile));
         assert!(Preset::new(4, 145).is_none());
         assert!(Preset::new(5, 60).is_none());
         assert!(Preset::parse(PING).is_err());
@@ -789,6 +938,38 @@ mod tests {
         assert_eq!((meter.width, meter.height), (128, 72));
         assert!(app.frame.lock().unwrap().as_ref().unwrap()[8] > 245);
         Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires NVIDIA NVENC and an unlocked Windows desktop"]
+    fn nvenc_produces_independently_decodable_keyframes() -> Result<()> {
+        let preset = Preset::new(1, 60).unwrap();
+        let mut capture = Capture::new(preset, crate::gdi::primary())?;
+        for key in [false, true] {
+            let mut data = Vec::new();
+            let codec = capture.encode_into(preset, key, &mut data)?;
+            assert!(matches!(codec, "gpu" | "nvenc"));
+            let mut decoder = Decoder::new()?;
+            let decoded = decoder.decode(&data)?.context("missing keyframe")?;
+            assert_eq!(decoded.dimensions(), capture.screen.size);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_high_refresh_sps_only_changes_baseline_level() {
+        for level in [52, 60, 61, 62] {
+            let mut stream = [
+                0, 0, 1, 9, 0xf0, 0, 0, 0, 1, 0x67, 66, 192, level, 0, 0, 1, 0x65, 66, 192, 61,
+            ];
+            let mut expected = stream;
+            expected[12] = 52;
+            compatible_sps(&mut stream);
+            assert_eq!(stream, expected);
+        }
+        let mut truncated = [0, 0, 1, 0x67, 66];
+        compatible_sps(&mut truncated);
+        assert_eq!(truncated, [0, 0, 1, 0x67, 66]);
     }
 
     #[test]

@@ -32,12 +32,13 @@ impl Channel {
 pub struct Peer {
     pub pk: Public,
     pub address: SocketAddr,
-    pub web: Option<mpsc::Sender<Msg>>,
+    pub web: Option<(mpsc::Sender<Msg>, std::sync::Arc<Secret>)>,
+    pub room: bool,
     pub until: Instant,
 }
 
 pub struct Pending {
-    pk: Public,
+    pub pk: Public,
     pub until: Instant,
     answer: oneshot::Sender<(Channel, Msg)>,
 }
@@ -48,9 +49,12 @@ impl Server {
         ensure!(msg.has_register_pk() || msg.has_register_peer());
         ensure!(msg.challenge.len() == 24);
         let used = self.used.lock().unwrap();
-        ensure!(!used.used(&pk));
         let mut peers = self.peers.lock().unwrap();
         let id = msg.share_id;
+        let renewing = peers
+            .get(&id)
+            .is_some_and(|p| p.room && msg.room && p.pk == pk && p.until > Instant::now());
+        ensure!(renewing || !used.used(&pk));
         ensure!(id.len() == 9 && id.bytes().all(|c| c.is_ascii_digit()));
         ensure!(peers.len() < 10000 || peers.contains_key(&id));
         if let Some(old) = peers.get(&id) {
@@ -62,12 +66,14 @@ impl Server {
                 pk,
                 address,
                 web: None,
+                room: msg.room,
                 until: Instant::now() + Duration::from_secs(12),
             },
         );
         let mut ack = message(Kind::RegisterPeerResponse(Default::default()));
         ack.challenge = msg.challenge;
         ack.share_id = id;
+        ack.room = msg.room;
         packet(&seal(&ack, &pk, &self.key)?)
     }
 
@@ -120,7 +126,7 @@ impl Server {
         invite.share_id = id.clone();
         let viewer_addr = w.address()?;
         invite.public_endpoint = viewer_addr.to_string();
-        if let Some(browser) = &peer.web {
+        if let Some((browser, _)) = &peer.web {
             if browser.try_send(invite).is_err() {
                 self.pending.lock().unwrap().remove(&session);
                 answer.mut_punch_hole_response().other_failure = "分享者正在处理其他请求".into();
@@ -135,13 +141,20 @@ impl Server {
         if peer.web.is_none() {
             let mut used = self.used.lock().unwrap();
             let mut peers = self.peers.lock().unwrap();
-            if peers.get(id).is_some_and(|p| p.pk == peer.pk) {
+            if !peer.room && peers.get(id).is_some_and(|p| p.pk == peer.pk) {
                 peers.remove(id);
             }
-            used.retire(peer.pk)?;
+            if !peer.room || !used.used(&peer.pk) {
+                used.retire(peer.pk)?;
+            }
         }
         if reply.media_key.is_empty() {
-            answer.mut_punch_hole_response().other_failure = "分享者拒绝了观看请求".into();
+            answer.mut_punch_hole_response().other_failure = if reply.full {
+                "观看人数已达上限，请稍后再试"
+            } else {
+                "分享者拒绝了观看请求或请求已超时"
+            }
+            .into();
             return w.reply(answer, &pk, &self.key).await;
         }
         ensure!(reply.media_key.len() == 32);
