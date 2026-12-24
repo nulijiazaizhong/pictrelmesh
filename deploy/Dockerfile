@@ -3,6 +3,7 @@ WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY protocol protocol
 COPY server server
+COPY licenses/libsodium-js.txt licenses/libsodium-js.txt
 COPY client/core/Cargo.toml client/core/Cargo.toml
 RUN mkdir -p client/core/src && touch client/core/src/lib.rs
 RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/app/target cargo build --release --locked -p pictrelmesh-server && cp target/release/pictrelmesh-server /usr/local/bin/

@@ -3,7 +3,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile
-    image: pictrelmesh-server:0.1.0
+    image: pictrelmesh-server:0.2.4
     restart: unless-stopped
     ports:
       - "${MESH_PORT:-21116}:21116/udp"
@@ -11,6 +11,7 @@ services:
       - "${MESH_RELAY_PORT:-21117}:21117/tcp"
     environment:
       ALWAYS_USE_RELAY: "${ALWAYS_USE_RELAY:-N}"
+      MESH_WEB_SHARE_TOKEN: "${MESH_WEB_SHARE_TOKEN:-}"
     volumes:
       - mesh-data:/data
     read_only: true

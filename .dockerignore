@@ -11,6 +11,10 @@
 !protocol/src/*.rs
 !server/Cargo.toml
 !server/src/*.rs
+!server/web/*.html
+!server/web/*.js
+!server/web/*.css
+!server/web/icon.svg
 !client/core/Cargo.toml
 !client/core/src/*.rs
 !client/core/build.rs
@@ -31,5 +35,6 @@
 !client/.metadata
 !client/test/*.dart
 !licenses/*.txt
+!deploy/.env.example
 !deploy/compose.yml
 !deploy/Dockerfile

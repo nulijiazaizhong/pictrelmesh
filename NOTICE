@@ -1,4 +1,4 @@
-PictrelMesh client 0.6.2 / server 0.1.0 — modified 2026-12-24. Licensed under GNU AGPL v3. See LICENSE.
+PictrelMesh client 0.6.2 / server 0.2.4 — modified 2026-12-24. Licensed under GNU AGPL v3. See LICENSE.
 
 Based on RustDesk, RustDesk Server OSS and hbb_common by Purslane Ltd and contributors.
 https://github.com/rustdesk/rustdesk/tree/1.5.5 (c8fcee54fa301850cbe22190e0c2dc38ba4f67bf)
@@ -10,6 +10,9 @@ Reused hbb_common BytesCodec and extended rendezvous.proto. Adapted NAT detectio
 registration, TCP connection negotiation, encrypted frames and relay pairing into
 a dedicated one-way sharing protocol with a single server process. The Flutter
 application and its session lifecycle are specific to PictrelMesh.
+
+The browser client includes libsodium.js (libsodium and libsodium-wrappers 0.8.2,
+https://github.com/jedisct1/libsodium.js, see licenses/libsodium-js.txt).
 
 Source is included in PictrelMesh-source.zip with the Windows release and available
 at http://<deployment-host>:<base-port>/source.tar.gz on the Docker deployment.

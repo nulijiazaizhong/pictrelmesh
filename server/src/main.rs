@@ -1,6 +1,7 @@
 mod registrations;
 mod relay;
 mod rendezvous;
+mod web;
 
 use anyhow::{Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -24,6 +25,7 @@ struct Server {
     key: Secret,
     udp: UdpSocket,
     forced: bool,
+    web_token: Option<String>,
     used: Mutex<registrations::Registrations>,
     peers: Mutex<HashMap<String, rendezvous::Peer>>,
     pending: Mutex<HashMap<Vec<u8>, rendezvous::Pending>>,
@@ -61,6 +63,9 @@ async fn main() -> Result<()> {
         udp: UdpSocket::bind(("0.0.0.0", port)).await?,
         key: identity(Path::new("server.key"))?,
         forced: std::env::var("ALWAYS_USE_RELAY").is_ok_and(|v| v == "Y"),
+        web_token: std::env::var("MESH_WEB_SHARE_TOKEN")
+            .ok()
+            .filter(|v| web::valid_token(v)),
         used: Mutex::new(registrations::Registrations::load()?),
         peers: Default::default(),
         pending: Default::default(),
@@ -72,6 +77,7 @@ async fn main() -> Result<()> {
         server.forced,
         STANDARD.encode(server.key.public_key().0)
     );
+    println!("Web sharing enabled: {}", server.web_token.is_some());
     let mut buffer = [0; 2048];
     let mut cleanup = tokio::time::interval(Duration::from_secs(5));
     let slots = Arc::new(Semaphore::new(1024));
@@ -101,8 +107,11 @@ async fn main() -> Result<()> {
         let shared = server.clone();
         tokio::spawn(async move {
             let _permit = permit;
-            if !relay && timeout(Duration::from_secs(8), source_request(&socket)).await?? {
-                return timeout(Duration::from_secs(10), serve_source(socket)).await?;
+            if !relay && timeout(Duration::from_secs(8), http_request(&socket)).await?? {
+                if timeout(Duration::from_secs(8), web::is_upgrade(&socket)).await?? {
+                    return shared.browser(socket).await;
+                }
+                return timeout(Duration::from_secs(10), serve_http(socket)).await?;
             }
             let mut stream = wire(socket)?;
             let msg = timeout(Duration::from_secs(8), recv(&mut stream)).await??;
@@ -118,12 +127,12 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-async fn source_request(socket: &tokio::net::TcpStream) -> Result<bool> {
+async fn http_request(socket: &tokio::net::TcpStream) -> Result<bool> {
     let mut first = [0];
     Ok(socket.peek(&mut first).await? == 1 && first[0] == b'G')
 }
 
-async fn serve_source(mut socket: tokio::net::TcpStream) -> Result<()> {
+async fn serve_http(mut socket: tokio::net::TcpStream) -> Result<()> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut request = [0; 4096];
     let mut used = 0;
@@ -137,7 +146,20 @@ async fn serve_source(mut socket: tokio::net::TcpStream) -> Result<()> {
             break;
         }
     }
-    if request[..used].starts_with(b"GET /source.tar.gz HTTP/1.") {
+    let path = request[..used]
+        .split(|&b| b == b' ')
+        .nth(1)
+        .unwrap_or_default();
+    let page = if web::is_room_path(path) {
+        web::asset(b"/")
+    } else {
+        web::asset(path)
+    };
+    if let Some((mime, body)) = page {
+        let header = format!("HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'\r\nConnection: close\r\n\r\n", body.len());
+        socket.write_all(header.as_bytes()).await?;
+        socket.write_all(body).await?;
+    } else if request[..used].starts_with(b"GET /source.tar.gz HTTP/1.") {
         let mut file = tokio::fs::File::open("/usr/share/doc/pictrelmesh/source.tar.gz").await?;
         let size = file.metadata().await?.len();
         socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/gzip\r\nContent-Disposition: attachment; filename=PictrelMesh-source.tar.gz\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n").as_bytes()).await?;

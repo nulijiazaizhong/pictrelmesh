@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>PictrelMesh · 屏幕分享</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/app.css">
+  <script defer src="/libsodium.js"></script>
+  <script defer src="/libsodium-wrappers.js"></script>
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <main id="home">
+    <header>
+      <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2" y="4" width="28" height="20" rx="4"/><path d="M11 29h10M16 24v5M10 18l6-8 6 8M16 10v10"/></svg>
+      <strong>PictrelMesh</strong>
+      <select id="theme" aria-label="切换主题"><option value="auto">跟随系统</option><option value="dark">深色模式</option><option value="light">浅色模式</option></select>
+    </header>
+    <article>
+      <nav id="modes" aria-label="选择操作">
+        <button id="watch" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 21h8M12 18v3m-2-13 5 3-5 3z"/></svg>观看屏幕</button>
+        <button id="share" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5H4a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-3M12 14V2m-4 4 4-4 4 4"/></svg>分享屏幕</button>
+      </nav>
+      <form id="entry" autocomplete="off">
+        <label for="code" id="label">分享 ID</label>
+        <input id="code" inputmode="numeric" placeholder="123 456 789" maxlength="15" required autofocus>
+        <input id="token" type="password" autocomplete="off" maxlength="256" placeholder="请输入管理员提供的令牌" disabled hidden>
+        <p id="hint">无需登录。输入对方的 9 位分享 ID，等待对方同意。</p>
+        <button class="primary" id="submit" disabled>请求观看</button>
+      </form>
+      <section id="session" hidden>
+        <h1 id="state"></h1>
+        <div id="invite" hidden><output id="id"></output><button id="copy">复制 ID</button></div>
+        <div id="inviteLink" hidden><output id="link"></output><button id="copyLink">复制链接</button></div>
+        <p id="detail"></p>
+        <p id="source"></p>
+        <div id="picker" hidden>
+          <button id="pick" class="primary">分享单个屏幕、窗口或标签页</button>
+          <button id="multi">多屏分享</button>
+        </div>
+        <div id="selection" hidden>
+          <ol id="previews" aria-label="已选屏幕"></ol>
+          <div class="actions">
+            <button id="add">添加屏幕</button>
+            <button id="addAll" hidden>添加全部屏幕</button>
+          </div>
+        </div>
+        <div class="actions">
+          <button id="stop">取消</button>
+          <button id="begin" class="primary" hidden>生成分享 ID</button>
+          <button id="allow" class="primary" hidden>允许观看</button>
+          <button id="pause" hidden>暂停分享</button>
+        </div>
+      </section>
+      <p id="notice" role="status" aria-live="polite"></p>
+      <noscript>请启用 JavaScript 后刷新页面。</noscript>
+    </article>
+    <footer><span id="node"></span><a href="/source.tar.gz">本版源码</a><a href="https://github.com/nulijiazaizhong/pictrelmesh" target="_blank" rel="noopener">GitHub</a></footer>
+  </main>
+  <section id="viewer" hidden aria-label="观看画面">
+    <div id="screen">
+      <canvas id="canvas"></canvas>
+      <div id="overlay"><span id="videoStatus" role="status">正在接收画面…</span><button id="retry" hidden>重新请求画面</button></div>
+    </div>
+    <div id="toolbar">
+      <span id="stats"></span>
+      <select id="display" aria-label="观看屏幕" hidden></select>
+      <select id="quality" aria-label="分辨率上限"><option>540p</option><option>720p</option><option selected>1080p</option><option>1440p</option><option>4K</option></select>
+      <select id="fps" aria-label="目标帧率"><option>15 FPS</option><option>24 FPS</option><option selected>30 FPS</option><option>60 FPS</option><option>90 FPS</option><option>120 FPS</option><option>144 FPS</option></select>
+      <button id="full" aria-label="横屏全屏观看">横屏全屏</button><button id="exit" class="danger">退出观看</button>
+    </div>
+  </section>
+</body>
+</html>
