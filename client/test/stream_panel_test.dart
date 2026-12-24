@@ -60,6 +60,27 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('帧率'), findsOneWidget);
   });
+  testWidgets('小窗口自动精简指标，手动展开后调整窗口仍保留选择', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(540, 340));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: StreamPanel(
+                stats:
+                    StreamStats.parse('3 0 2 28 83 59.9 2.15 1920 1080 3.2')!,
+                preferredRoute: 0,
+                quality: 2,
+                targetFps: 60,
+                onChange: (_, __, ___) {}))));
+    expect(find.text('28 ms'), findsOneWidget);
+    expect(find.text('分辨率'), findsNothing);
+    await tester.tap(find.byTooltip('展开指标'));
+    await tester.pumpAndSettle();
+    expect(find.text('59.9 FPS'), findsOneWidget);
+    await tester.binding.setSurfaceSize(const Size(520, 320));
+    await tester.pumpAndSettle();
+    expect(find.text('1920 × 1080'), findsOneWidget);
+  });
   testWidgets('只允许中转时禁用直连', (tester) async {
     final stats = StreamStats.parse('2 1 1 -1 143 14.6 1.08 1280 720 2.3')!;
     await tester.pumpWidget(MaterialApp(

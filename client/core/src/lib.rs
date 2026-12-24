@@ -15,6 +15,8 @@ struct App {
     frame: Mutex<Option<Arc<Vec<u8>>>>,
     stats: Mutex<String>,
     preferences: Mutex<video::Preferences>,
+    display: Mutex<Option<Arc<gdi::Selection>>>,
+    remote_layout: Mutex<String>,
     nodes: Mutex<nodes::Nodes>,
     decision: Mutex<Option<oneshot::Sender<bool>>>,
     stop: Notify,
@@ -101,6 +103,57 @@ pub extern "C" fn mesh_preferences(route: i32, quality: i32, fps: i32) {
 }
 
 #[no_mangle]
+pub extern "C" fn mesh_view_screen(index: i32) -> i32 {
+    let Ok(index) = u8::try_from(index) else {
+        return 0;
+    };
+    let current = INSTANCE.lock().unwrap();
+    let Some(app) = current.as_ref() else {
+        return 0;
+    };
+    let layout = app.remote_layout.lock().unwrap();
+    if layout.is_empty() || usize::from(index) > layout.lines().count() {
+        return 0;
+    }
+    app.preferences.lock().unwrap().screen = index;
+    1
+}
+
+#[no_mangle]
+unsafe extern "C" fn mesh_displays(output: *mut u8, cap: usize) -> usize {
+    let layout = gdi::layout(&gdi::monitors());
+    if layout.len() > cap {
+        return 0;
+    }
+    std::ptr::copy_nonoverlapping(layout.as_ptr(), output, layout.len());
+    layout.len()
+}
+
+#[no_mangle]
+unsafe extern "C" fn mesh_select_display(layout: *const c_char, handle: usize) -> i32 {
+    let screens = gdi::monitors();
+    if CStr::from_ptr(layout).to_bytes() != gdi::layout(&screens).as_bytes() {
+        return 0;
+    }
+    let Some(source) = gdi::Selection::new(screens, handle) else {
+        return 0;
+    };
+    let current = INSTANCE.lock().unwrap();
+    let Some(app) = current.as_ref() else {
+        return 0;
+    };
+    *app.display.lock().unwrap() = Some(Arc::new(source));
+    1
+}
+
+#[no_mangle]
+pub extern "C" fn mesh_pause() {
+    if let Some(app) = INSTANCE.lock().unwrap().as_ref() {
+        app.display.lock().unwrap().take();
+    }
+}
+
+#[no_mangle]
 pub extern "C" fn mesh_decide(value: i32) {
     if let Some(app) = INSTANCE.lock().unwrap().as_ref() {
         if let Some(tx) = app.decision.lock().unwrap().take() {
@@ -153,7 +206,9 @@ unsafe extern "C" fn mesh_poll(output: *mut u8, cap: usize, video: i32) -> usize
         std::ptr::copy_nonoverlapping(data.as_ptr(), output, data.len());
         data.len()
     };
-    if video == 3 {
+    if video == 4 {
+        copy(app.remote_layout.lock().unwrap().as_bytes())
+    } else if video == 3 {
         copy(app.nodes.lock().unwrap().status().as_bytes())
     } else if video == 2 {
         copy(app.stats.lock().unwrap().as_bytes())

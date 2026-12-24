@@ -17,7 +17,7 @@ struct Desktop {
   unsigned width, height, source_width, source_height;
   bool valid = false;
 
-  bool initialize(unsigned sw, unsigned sh, unsigned w, unsigned h) {
+  bool initialize(HMONITOR target, unsigned sw, unsigned sh, unsigned w, unsigned h) {
     ComPtr<IDXGIFactory1> factory;
     if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return false;
     for (UINT i = 0;; ++i) {
@@ -29,8 +29,9 @@ struct Desktop {
         DXGI_OUTPUT_DESC desc{};
         if (FAILED(display->GetDesc(&desc)) || !desc.AttachedToDesktop) continue;
         const auto& bounds = desc.DesktopCoordinates;
-        if (bounds.left != 0 || bounds.top != 0 || bounds.right != static_cast<LONG>(sw) ||
-            bounds.bottom != static_cast<LONG>(sh) || desc.Rotation != DXGI_MODE_ROTATION_IDENTITY) continue;
+        if (desc.Monitor != target || bounds.right - bounds.left != static_cast<LONG>(sw) ||
+            bounds.bottom - bounds.top != static_cast<LONG>(sh) ||
+            desc.Rotation != DXGI_MODE_ROTATION_IDENTITY) continue;
         ComPtr<IDXGIOutput1> monitor;
         if (FAILED(display.As(&monitor)) || FAILED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN,
             nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context)) ||
@@ -81,10 +82,10 @@ struct Desktop {
   }
 };
 
-extern "C" Desktop* desktop_open(unsigned sw, unsigned sh, unsigned w, unsigned h) noexcept {
+extern "C" Desktop* desktop_open(HMONITOR target, unsigned sw, unsigned sh, unsigned w, unsigned h) noexcept {
   try {
     auto d = std::make_unique<Desktop>();
-    return d->initialize(sw, sh, w, h) ? d.release() : nullptr;
+    return d->initialize(target, sw, sh, w, h) ? d.release() : nullptr;
   } catch (const std::bad_alloc&) { return nullptr; }
 }
 extern "C" bool desktop_read(Desktop* d, uint8_t* dest) { return d->read(dest); }

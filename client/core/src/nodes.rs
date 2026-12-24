@@ -302,6 +302,7 @@ mod tests {
         let a = Node::parse(first, &key).unwrap();
         let b = Node::parse(second, &other).unwrap();
         let host = App::default();
+        *host.display.lock().unwrap() = Some(crate::gdi::primary());
         let viewer = App::default();
         host.nodes.lock().unwrap().profiles = vec![(1, b.clone()), (0, a.clone())];
         viewer.nodes.lock().unwrap().profiles = vec![(0, a), (1, b)];
@@ -331,6 +332,16 @@ mod tests {
                     }
                     sleep(Duration::from_millis(20)).await;
                 }
+                if target == 1 {
+                    host.display.lock().unwrap().take();
+                    while *viewer.status.lock().unwrap() != "viewing relay paused" {
+                        sleep(Duration::from_millis(20)).await;
+                    }
+                    let frame = viewer.frame.lock().unwrap().clone().unwrap();
+                    assert!(frame[8..]
+                        .chunks_exact(4)
+                        .all(|p| p[..3].iter().all(|&v| v <= 3)));
+                }
                 {
                     let mut nodes = viewer.nodes.lock().unwrap();
                     nodes.requested = Some(target);
@@ -342,10 +353,18 @@ mod tests {
                     assert!(nodes.error.is_empty(), "{}", nodes.error);
                     if !nodes.switching() && host.nodes.lock().unwrap().active == target {
                         assert_eq!(nodes.active, target);
-                        assert_eq!(*viewer.status.lock().unwrap(), "viewing relay");
                         break;
                     }
                 }
+                if target == 1 {
+                    assert_eq!(*viewer.status.lock().unwrap(), "viewing relay paused");
+                    *host.display.lock().unwrap() = Some(crate::gdi::primary());
+                    while *viewer.status.lock().unwrap() != "viewing relay" {
+                        sleep(Duration::from_millis(20)).await;
+                    }
+                    assert!(viewer.frame.lock().unwrap().as_ref().unwrap().len() > 64 * 64 * 4 + 8);
+                }
+                assert_eq!(*viewer.status.lock().unwrap(), "viewing relay");
             }
         };
         tokio::select! {

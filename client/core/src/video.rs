@@ -1,5 +1,5 @@
 use crate::{
-    gdi::Capturer,
+    gdi::{Capturer, Selection},
     nodes::{self, Event, Switch},
     App,
 };
@@ -16,7 +16,7 @@ use sodiumoxide::crypto::{
     kx::SessionKey,
     secretbox::{self, Key, Nonce},
 };
-use std::{future::pending, time::Instant};
+use std::{future::pending, sync::Arc, time::Instant};
 use tokio::{
     sync::mpsc,
     time::{timeout, Duration},
@@ -88,6 +88,7 @@ impl Preset {
 pub struct Preferences {
     pub route: usize,
     pub preset: Preset,
+    pub screen: u8,
 }
 
 impl Default for Preferences {
@@ -95,6 +96,7 @@ impl Default for Preferences {
         Self {
             route: 0,
             preset: Preset::new(2, 30).unwrap(),
+            screen: 0,
         }
     }
 }
@@ -280,8 +282,8 @@ struct Capture {
     image: YUVBuffer,
 }
 impl Capture {
-    fn new(preset: Preset) -> Result<Self> {
-        let screen = Capturer::new(PROFILES[preset.quality()].0)?;
+    fn new(preset: Preset, source: Arc<Selection>) -> Result<Self> {
+        let screen = Capturer::new(PROFILES[preset.quality()].0, source)?;
         let encoder = preset.encoder()?;
         let image = YUVBuffer::new(screen.size.0, screen.size.1);
         Ok(Self {
@@ -308,6 +310,15 @@ struct Request {
     route: usize,
     preset: Preset,
     epoch: u64,
+    screen: u8,
+}
+
+const SCREENS: &[u8; 9] = b"\xffPMSCRN01";
+
+struct View {
+    epoch: u64,
+    authorized: Arc<Selection>,
+    source: Arc<Selection>,
 }
 
 impl Request {
@@ -318,25 +329,39 @@ impl Request {
     }
 }
 
+const PAUSED: &[u8; 9] = b"\xffPMPAUSE1";
+
+fn black_frame(job: Request) -> Result<Vec<u8>> {
+    let mut image = YUVBuffer::new(64, 64);
+    image.read_bgra8(BgraSliceU8::new(&[0; 64 * 64 * 4], (64, 64)));
+    let mut packet = job.header();
+    Encoder::new()?.encode(&image)?.write_vec(&mut packet);
+    ensure!(packet.len() > 9, "生成暂停画面失败");
+    Ok(packet)
+}
+
 fn encode_frames(
-    mut jobs: mpsc::Receiver<Request>,
+    mut jobs: mpsc::Receiver<Option<(Request, Arc<Selection>)>>,
     output: mpsc::Sender<Result<(Request, Vec<u8>)>>,
 ) {
     // DXGI/GDI resources stay on their owning thread. Only the network loop touches the sockets.
     let mut encoder: Option<(Request, Capture)> = None;
-    while let Some(job) = jobs.blocking_recv() {
+    while let Some(input) = jobs.blocking_recv() {
+        let Some((job, source)) = input else {
+            encoder = None;
+            continue;
+        };
         if output.is_closed() {
             break;
         }
         let frame = (|| -> Result<_> {
-            if encoder
-                .as_ref()
-                .is_some_and(|(prev, _)| prev.preset != job.preset)
-            {
+            if encoder.as_ref().is_some_and(|(prev, capture)| {
+                prev.preset != job.preset || !Arc::ptr_eq(&capture.screen.source, &source)
+            }) {
                 encoder = None;
             }
             if encoder.is_none() {
-                encoder = Some((job, Capture::new(job.preset)?));
+                encoder = Some((job, Capture::new(job.preset, source)?));
             }
             let (prev, capture) = encoder.as_mut().context("采集初始化失败")?;
             if job.epoch != prev.epoch {
@@ -359,7 +384,9 @@ pub async fn capture(mut links: Links, app: &App) -> Result<()> {
     tokio::task::spawn_blocking(move || encode_frames(input, output));
     let mut active: Option<Request> = None;
     let mut pending: Option<Request> = None;
-    let mut busy = false;
+    let mut busy: Option<Arc<Selection>> = None;
+    let mut paused_at = None;
+    let mut view: Option<View> = None;
     let mut next_due = Instant::now();
     let mut switch = Switch::default();
     loop {
@@ -374,8 +401,12 @@ pub async fn capture(mut links: Links, app: &App) -> Result<()> {
             }
             frame=frames.recv()=>{
                 let (job,data)=frame.context("视频编码线程已停止")??;
-                busy=false;
-                if active==Some(job) {links.send(job.route,&data).await;}
+                let source=busy.take().context("缺少采集屏幕")?;
+                if active==Some(job) {
+                    let current=app.display.lock().unwrap().as_ref().is_some_and(|s|Arc::ptr_eq(s,&source));
+                    // Retire the outstanding request without sending pixels from the previous screen.
+                    links.send(job.route,if current {&data} else {&data[..9]}).await;
+                }
             }
             packet=links.next()=>{
                 let Some((mut i,request))=packet? else {return Ok(())};
@@ -386,7 +417,7 @@ pub async fn capture(mut links: Links, app: &App) -> Result<()> {
                         continue;
                     }
                     if request[0]==PING {links.send(i,&request).await; continue;}
-                    ensure!(request.len()==9 && active.is_none_or(|r|number(&request)>r.epoch),"无效切换请求");
+                    ensure!(matches!(request.len(),9|10) && active.is_none_or(|r|number(&request)>r.epoch),"无效切换请求");
                     links.try_relay();
                     i=1;
                 }
@@ -404,9 +435,9 @@ pub async fn capture(mut links: Links, app: &App) -> Result<()> {
                     }
                     continue;
                 }
-                ensure!(request.len()==9,"会话只允许观看");
+                ensure!(matches!(request.len(),9|10),"会话只允许观看");
                 if request[0]==PING {links.send(i,&request).await; continue;}
-                let job=Request{route:i,preset:Preset::parse(request[0])?,epoch:number(&request)};
+                let job=Request{route:i,preset:Preset::parse(request[0])?,epoch:number(&request),screen:request.get(9).copied().unwrap_or(0)};
                 if let Some(current)=active {
                     if job.epoch<current.epoch {continue;}
                     ensure!(job.epoch!=current.epoch || job==current,"无效的画质请求");
@@ -419,16 +450,55 @@ pub async fn capture(mut links: Links, app: &App) -> Result<()> {
                 }
                 // A header-only reply retires a redundant pull before capture. Never drop encoded reference frames.
                 if pending.is_some() || Instant::now()+job.preset.period()/3 < next_due {
-                    links.send(i,&request).await;
+                    links.send(i,&request[..9]).await;
                 }else{pending=Some(job);}
             }
         }
-        if !busy {
+        if busy.is_none() {
             if let Some(job) = pending.take() {
                 let period = job.preset.period();
                 next_due = next_due.max(Instant::now() - period / 3) + period;
-                jobs.try_send(job).context("无法提交采集请求")?;
-                busy = true;
+                let selected = app.display.lock().unwrap().clone();
+                if let Some(authorized) = selected {
+                    let source = if let Some(current) = view
+                        .as_ref()
+                        .filter(|v| v.epoch == job.epoch && Arc::ptr_eq(&v.authorized, &authorized))
+                    {
+                        current.source.clone()
+                    } else {
+                        let source = authorized.focus(job.screen)?;
+                        let mut notice = SCREENS.to_vec();
+                        notice.extend(job.epoch.to_le_bytes());
+                        notice.extend(authorized.viewer_layout().as_bytes());
+                        if !links.send(job.route, &notice).await {
+                            continue;
+                        }
+                        view = Some(View {
+                            epoch: job.epoch,
+                            authorized: authorized.clone(),
+                            source: source.clone(),
+                        });
+                        source
+                    };
+                    jobs.send(Some((job, source)))
+                        .await
+                        .map_err(|_| anyhow!("无法提交采集请求"))?;
+                    busy = Some(authorized);
+                    paused_at = None;
+                } else if paused_at != Some(job.epoch) {
+                    jobs.send(None)
+                        .await
+                        .map_err(|_| anyhow!("视频编码线程已停止"))?;
+                    // Older viewers ignore the ping extension and display the black keyframe.
+                    let mut notice = PAUSED.to_vec();
+                    notice.extend(job.epoch.to_le_bytes());
+                    let blank = black_frame(job)?;
+                    if links.send(job.route, &notice).await && links.send(job.route, &blank).await {
+                        paused_at = Some(job.epoch);
+                    }
+                } else {
+                    links.send(job.route, &job.header()).await;
+                }
             }
         }
     }
@@ -446,9 +516,9 @@ struct Meter {
     spare: Vec<u8>,
 }
 impl Meter {
-    fn display(&mut self, app: &App, decoder: &mut Decoder, data: &[u8]) -> Result<()> {
+    fn display(&mut self, app: &App, decoder: &mut Decoder, data: &[u8]) -> Result<bool> {
         if data.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         self.bytes += data.len();
         let start = Instant::now();
@@ -465,8 +535,9 @@ impl Meter {
             self.height = height;
             self.frames += 1;
             self.spare = app.publish(frame);
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     }
     fn sample(&mut self, secs: f64) {
         self.fps = self.frames as f64 / secs;
@@ -539,6 +610,8 @@ pub async fn render(mut links: Links, app: &App) -> Result<()> {
     let mut switch = Switch::default();
     let mut checked = false;
     let mut previous_route = 0;
+    let mut paused = false;
+    let mut blank_next = false;
     loop {
         let switching_trial = links.trial.is_some();
         tokio::select! {
@@ -582,6 +655,18 @@ pub async fn render(mut links: Links, app: &App) -> Result<()> {
                     }
                     continue;
                 }
+                if data.starts_with(SCREENS) {
+                    ensure!((17..=4113).contains(&data.len()), "无效的屏幕列表");
+                    if data[9..17] == epoch.to_le_bytes() && active.is_some_and(|(route,_,_)|route==i) {
+                        let layout = std::str::from_utf8(&data[17..]).context("无效的屏幕列表")?;
+                        let mut remote = app.remote_layout.lock().unwrap();
+                        if *remote != layout {
+                            app.preferences.lock().unwrap().screen = 0;
+                            *remote = layout.to_owned();
+                        }
+                    }
+                    continue;
+                }
                 if data==nodes::SUPPORTED {app.nodes.lock().unwrap().supported=true;continue;}
                 if data[0]==nodes::FAILED && data.get(1..25)==Some(switch.tag.as_slice()) && !switch.tasks.is_empty() {
                     switch.tasks=Default::default();
@@ -589,13 +674,20 @@ pub async fn render(mut links: Links, app: &App) -> Result<()> {
                     app.nodes.lock().unwrap().fail(reason);
                     continue;
                 }
-                if data[0]==PING {
+                if data.starts_with(PAUSED) && data[9..]==epoch.to_le_bytes() && active.is_some_and(|(route,_,_)|route==i) {
+                    blank_next=true;
+                } else if data[0]==PING {
                     timing[i].reply(number(&data),start.elapsed().as_micros() as u64);
                 } else if number(&data)==epoch {
-                    ensure!(active==Some((i,data[0])) && inflight>0,"无效画面");
+                    ensure!(active.is_some_and(|(route, preset, _)| route == i && preset == data[0]) && inflight>0,"无效画面");
                     inflight-=1;
-                    meter.display(app,&mut decoder,&data[9..])?;
-                    if switching_trial && i==1 && meter.width>0 && links.send(1,COMMIT).await {
+                    if !meter.display(app,&mut decoder,&data[9..])? {continue;}
+                    if paused != blank_next {
+                        paused=blank_next;
+                        app.show(&format!("viewing {}{}",ROUTE[i],if paused {" paused"} else {""}));
+                    }
+                    blank_next=false;
+                    if switching_trial && i==1 && links.send(1,COMMIT).await {
                         links.commit(app,switch.index);
                     }
                 }
@@ -607,16 +699,18 @@ pub async fn render(mut links: Links, app: &App) -> Result<()> {
                 let i=prefs.select(available)?;
                 if !checked {checked=links.send(i,nodes::CAPABILITY).await;}
                 switch.start(app);
-                let changed=active!=Some((i,prefs.preset.0));
+                let next = (i, prefs.preset.0, prefs.screen);
+                let changed=active!=Some(next);
                 if changed {
                     tick=frame_clock(prefs.preset);
-                    active=Some((i,prefs.preset.0));
+                    active=Some(next);
                     epoch+=1;
                     inflight=0;
                     meter=Meter::default();
                     decoder=Decoder::new()?;
                     sample=Instant::now();
-                    app.show(&format!("viewing {}",ROUTE[i]));
+                    blank_next=false;
+                    app.show(&format!("viewing {}{}",ROUTE[i],if paused {" paused"} else {""}));
                 }
                 let secs=sample.elapsed().as_secs_f64();
                 if secs>=1.0 || changed {
@@ -638,6 +732,7 @@ pub async fn render(mut links: Links, app: &App) -> Result<()> {
                 if inflight<window {
                     let mut request=vec![prefs.preset.0];
                     request.extend(epoch.to_le_bytes());
+                    if prefs.screen != 0 {request.push(prefs.screen);}
                     if links.send(i,&request).await {inflight+=1;}
                 }
                 *app.stats.lock().unwrap()=format!("{} {} {} {} {} {:.1} {:.2} {} {} {:.1}",
@@ -666,6 +761,34 @@ mod tests {
         assert!(Preset::parse(PING).is_err());
         assert!(Preset::parse(0x70).is_err());
         assert_eq!(Preset::new(4, 144).unwrap().period().as_nanos(), 6_944_444);
+    }
+
+    #[test]
+    fn pause_replaces_old_pixels_and_resume_decodes_a_fresh_keyframe() -> Result<()> {
+        let job = Request {
+            route: 0,
+            preset: Preset::new(2, 30).unwrap(),
+            screen: 0,
+            epoch: 7,
+        };
+        let app = App::default();
+        let mut decoder = Decoder::new()?;
+        let mut meter = Meter::default();
+        let mut image = YUVBuffer::new(128, 72);
+        image.read_bgra8(BgraSliceU8::new(&[255; 128 * 72 * 4], (128, 72)));
+        let white = job.preset.encoder()?.encode(&image)?.to_vec();
+        assert!(meter.display(&app, &mut decoder, &white)?);
+        let blank = black_frame(job)?;
+        assert_eq!(&blank[..9], job.header());
+        assert!(meter.display(&app, &mut decoder, &blank[9..])?);
+        assert!(!meter.display(&app, &mut decoder, &[])?);
+        assert!(app.frame.lock().unwrap().as_ref().unwrap()[8..]
+            .chunks_exact(4)
+            .all(|p| p[..3].iter().all(|&v| v <= 3)));
+        assert!(meter.display(&app, &mut decoder, &white)?);
+        assert_eq!((meter.width, meter.height), (128, 72));
+        assert!(app.frame.lock().unwrap().as_ref().unwrap()[8] > 245);
+        Ok(())
     }
 
     #[test]

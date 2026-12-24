@@ -34,17 +34,40 @@ ThemeData clientTheme(Brightness brightness) {
     scaffoldBackgroundColor: dark ? Colors.black : const Color(0xfff7faf9),
     dialogTheme: DialogTheme(
         backgroundColor: dark ? const Color(0xff080808) : Colors.white),
+    dividerTheme:
+        DividerThemeData(color: colors.outlineVariant, thickness: 1, space: 1),
+    iconButtonTheme: IconButtonThemeData(
+        style: IconButton.styleFrom(
+            iconSize: 21, foregroundColor: colors.onSurfaceVariant)),
     popupMenuTheme: PopupMenuThemeData(
+        elevation: 4,
+        shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+            side: BorderSide(color: colors.outlineVariant)),
         color: dark ? const Color(0xff101010) : Colors.white),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+        style: OutlinedButton.styleFrom(
+      minimumSize: const Size(128, 48),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+    )),
     filledButtonTheme: FilledButtonThemeData(
       style: FilledButton.styleFrom(
+        textStyle: const TextStyle(
+            fontFamily: 'Microsoft YaHei UI',
+            fontSize: 15,
+            fontWeight: FontWeight.w600),
         minimumSize: const Size(128, 48),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
       ),
     ),
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
-      fillColor: dark ? const Color(0xff080808) : colors.surface,
+      fillColor: dark ? const Color(0xff0b0b0b) : colors.surface,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+      prefixIconColor: colors.onSurfaceVariant,
+      enabledBorder: OutlineInputBorder(
+          borderSide: BorderSide(color: colors.outlineVariant),
+          borderRadius: BorderRadius.circular(10)),
       border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
     ),
   );

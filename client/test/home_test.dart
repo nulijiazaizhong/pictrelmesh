@@ -24,6 +24,118 @@ void main() {
     directory.deleteSync(recursive: true);
   });
 
+  testWidgets('关于页显示 GitHub 地址，可复制、打开并查看对应源码位置', (tester) async {
+    const url = 'https://github.com/nulijiazaizhong/pictrelmesh';
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var opened = false;
+    String? copied;
+    messenger.setMockMethodCallHandler(window, (call) async {
+      if (call.method == 'openRepository') return opened = true;
+      return null;
+    });
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        copied = call.arguments['text'] as String;
+      }
+      return null;
+    });
+    addTearDown(() =>
+        messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(524, 391);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(PictrelMesh(directory));
+    await tester.tap(find.byTooltip('关于与源码'));
+    await tester.pumpAndSettle();
+    expect(find.text(url), findsOneWidget);
+    expect(find.textContaining('PictrelMesh-source.zip'), findsOneWidget);
+    await tester.ensureVisible(find.text('打开 GitHub'));
+    await tester.tap(find.text('打开 GitHub'));
+    await tester.pumpAndSettle();
+    expect(opened, isTrue);
+    await tester.tap(find.text('复制地址'));
+    await tester.pumpAndSettle();
+    expect(copied, url);
+    await tester.tap(find.text('关闭'));
+    await tester.pumpAndSettle();
+    expect(find.text(url), findsNothing);
+  });
+
+  testWidgets('分享范围支持上方副屏和全部屏幕，仅在分享页显示', (tester) async {
+    File.fromUri(directory.uri.resolve('server.json'))
+        .writeAsStringSync('{"host":"localhost","key":"test"}');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+            window,
+            (call) async => call.method == 'displays'
+                ? '123 0 0 2560 1440 1 DISPLAY1\n789 3 -1600 2560 1600 0 DISPLAY2\n'
+                : null);
+    await tester.pumpWidget(PictrelMesh(directory));
+    await tester.pumpAndSettle();
+    expect(find.text('主屏 · 2560 × 1440'), findsOneWidget);
+    expect(find.byType(ScreenDiagram), findsNWidgets(3));
+    for (final label in ['屏幕 2', '全部屏幕', '屏幕 1']) {
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+      final selected = find
+          .ancestor(of: find.text(label), matching: find.byType(InkWell))
+          .first;
+      expect(
+          find.descendant(
+              of: selected, matching: find.byIcon(Icons.check_circle)),
+          findsOneWidget);
+    }
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(524, 391);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpAndSettle();
+    final start = find.ancestor(
+        of: find.text('开始分享'), matching: find.bySubtype<FilledButton>());
+    expect(tester.getBottomLeft(start).dy,
+        lessThanOrEqualTo(tester.getTopLeft(find.byTooltip('切换服务器')).dy));
+    expect(
+        find
+            .descendant(of: start, matching: find.byType(InkWell))
+            .hitTestable(),
+        findsOneWidget);
+    for (final label in ['屏幕 2', '全部屏幕', '屏幕 1']) {
+      await tester.tap(find.byTooltip('选择分享屏幕'));
+      await tester.pumpAndSettle();
+      expect(find.text('上方 · 2560 × 1600'), findsWidgets);
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+      expect(find.text(label), findsOneWidget);
+    }
+    await tester.tap(find.text('观看屏幕'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('选择分享屏幕'), findsNothing);
+  });
+
+  test('单屏只显示主屏，失效的屏幕布局不提供分享范围', () {
+    expect(ShareScreen.parse('32 0 0 1920 1080 1 DISPLAY2\n').single.label,
+        '屏幕 2');
+    expect(ShareScreen.parse('44 0 0 1920 1080 0 DISPLAY2\n'), isEmpty);
+    expect(ShareScreen.parse(''), isEmpty);
+  });
+
+  test('观看菜单只使用授权屏幕序号，支持多屏和总览', () {
+    const layout =
+        '1 0 0 2560 1440 1 DISPLAY4\n2 -1080 0 1080 1920 0 DISPLAY2\n3 2560 0 1920 1080 0 DISPLAY8\n';
+    final screens = ShareScreen.parse(layout, remote: true);
+    expect(screens.map((s) => s.handle), [1, 2, 3, 0]);
+    expect(screens.map((s) => s.label), ['屏幕 4', '屏幕 2', '屏幕 8', '全部屏幕']);
+    expect(screens[1].description, '左侧 · 1080 × 1920');
+    expect(
+        ShareScreen.parse(layout.replaceFirst('2 -1080', '1 -1080'),
+            remote: true),
+        isEmpty);
+    expect(ShareScreen.parse('1 0 0 1920 1080 1 DISPLAY1\n', remote: true),
+        isEmpty);
+  });
+
   testWidgets('服务器设置拒绝无效端口和公钥', (tester) async {
     await tester.pumpWidget(PictrelMesh(directory));
     final settings = find.byTooltip('服务器设置');

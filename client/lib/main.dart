@@ -8,6 +8,110 @@ import 'appearance.dart';
 import 'engine.dart';
 import 'stream_panel.dart';
 
+class ShareScreen {
+  const ShareScreen(
+      this.handle, this.label, this.position, this.resolution, this.bounds);
+  final int handle;
+  final String label, position, resolution;
+  final Rect bounds;
+  String get description =>
+      position.isEmpty ? resolution : '$position · $resolution';
+
+  static List<ShareScreen> parse(String layout, {bool remote = false}) {
+    final screens = <ShareScreen>[];
+    var primaryWidth = 0, primaryHeight = 0;
+    for (final line in const LineSplitter().convert(layout)) {
+      final fields = line.split(' ');
+      final values = fields.take(6).map(int.tryParse).whereType<int>().toList();
+      if (fields.length < 7 || values.length != 6) return [];
+      final [handle, x, y, width, height, primary] = values;
+      if (handle == 0 || width <= 0 || height <= 0) return [];
+      if (remote &&
+          (handle != screens.length + 1 ||
+              primary != (screens.isEmpty ? 1 : 0))) return [];
+      final number =
+          RegExp(r'DISPLAY(\d+)$').firstMatch(fields.last)?.group(1) ??
+              '${screens.length + 1}';
+      if (primary == 1) {
+        primaryWidth = width;
+        primaryHeight = height;
+      } else if (screens.isEmpty) {
+        return [];
+      }
+      final position = primary == 1
+          ? '主屏'
+          : x + width <= 0
+              ? '左侧'
+              : x >= primaryWidth
+                  ? '右侧'
+                  : y >= primaryHeight
+                      ? '下方'
+                      : y + height <= 0
+                          ? '上方'
+                          : '副屏';
+      screens.add(ShareScreen(
+          handle,
+          '屏幕 $number',
+          position,
+          '$width × $height',
+          Rect.fromLTWH(x.toDouble(), y.toDouble(), width.toDouble(),
+              height.toDouble())));
+    }
+    if (remote && screens.length < 2) return [];
+    if (screens.length > 1) {
+      final desktop =
+          screens.map((s) => s.bounds).reduce((a, b) => a.expandToInclude(b));
+      screens
+          .add(ShareScreen(0, '全部屏幕', '', '合并 ${screens.length} 块屏幕', desktop));
+    }
+    return screens;
+  }
+}
+
+class ScreenDiagram extends StatelessWidget {
+  const ScreenDiagram(this.screens, this.highlight,
+      {super.key, this.large = false});
+  final List<ShareScreen> screens;
+  final ShareScreen highlight;
+  final bool large;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final area = screens.last.bounds;
+    final size = large ? const Size(86, 46) : const Size(46, 32);
+    final scale =
+        (size.width / area.width).clamp(0.0, size.height / area.height);
+    final offset = size.center(Offset.zero) - area.center * scale;
+    Widget monitor(ShareScreen item) {
+      final active = highlight.handle == 0 || item == highlight;
+      final r = item.bounds;
+      final bounds = Rect.fromPoints(
+          r.topLeft * scale + offset, r.bottomRight * scale + offset);
+      return Positioned.fromRect(
+        rect: bounds.deflate((bounds.shortestSide / 8).clamp(0.0, 1.25)),
+        child: DecoratedBox(
+            decoration: BoxDecoration(
+          color: active
+              ? colors.primary.withOpacity(.2)
+              : colors.surfaceContainerHighest,
+          border: Border.all(
+              color: active ? colors.primary : colors.outline,
+              width: active && large ? 1.6 : 1),
+          borderRadius: BorderRadius.circular(large ? 4 : 2),
+        )),
+      );
+    }
+
+    return SizedBox.fromSize(
+        size: size,
+        child: Stack(children: [
+          for (final s in screens)
+            if (s.handle != 0) monitor(s)
+        ]));
+  }
+}
+
 class ServerProfile {
   const ServerProfile(
       {required this.name, required this.host, required this.key});
@@ -105,7 +209,7 @@ class _HomeState extends State<Home> {
   Color get muted => colors.onSurfaceVariant;
   final zoom = TransformationController();
   String state = 'home', detail = '', error = '';
-  bool watching = false, full = false;
+  bool watching = false, full = false, paused = false;
   int generation = 0;
   bool showPanel = true;
   String metrics = '';
@@ -114,9 +218,50 @@ class _HomeState extends State<Home> {
   double? aspect;
   Timer? timer;
   String get route => detail == 'direct' ? '直连' : '中转';
+  String layout = '';
+  List<ShareScreen> screens = [];
+  ShareScreen? screen;
+  String remoteLayout = '';
+  List<ShareScreen> remoteScreens = [];
+  int viewingScreen = 0;
+
+  Future<void> refreshScreens() async {
+    final next = await window.invokeMethod<String>('displays') ?? '';
+    if (!mounted || next == layout) return;
+    if (!watching && (timer?.isActive ?? false)) {
+      end('屏幕布局已变化，请重新选择屏幕并开始分享');
+    }
+    setState(() {
+      layout = next;
+      screens = ShareScreen.parse(next);
+      screen = screens.firstOrNull;
+    });
+  }
+
+  bool applyScreen(ShareScreen target) {
+    if (engine.selectDisplay(layout, target.handle)) return true;
+    end('屏幕布局已变化，请重新选择屏幕并开始分享');
+    unawaited(refreshScreens());
+    return false;
+  }
+
+  void togglePause() {
+    if (state != 'sharing') return;
+    if (paused) {
+      if (screen == null || !applyScreen(screen!)) return;
+    } else {
+      engine.pause();
+    }
+    setState(() => paused = !paused);
+  }
+
   @override
   void initState() {
     super.initState();
+    window.setMethodCallHandler((call) async {
+      if (call.method == 'displaysChanged') await refreshScreens();
+    });
+    unawaited(refreshScreens());
     if (config.existsSync()) {
       try {
         final values =
@@ -489,10 +634,15 @@ class _HomeState extends State<Home> {
       unawaited(window.invokeMethod<void>('releaseTexture'));
     }
     textureId = null;
+    remoteLayout = '';
+    remoteScreens = [];
+    viewingScreen = 0;
     aspect = null;
     zoom.value = Matrix4.identity();
     setState(() {
       state = 'home';
+      paused = false;
+      screen = screens.firstOrNull;
       error = message;
       detail = '';
     });
@@ -501,26 +651,46 @@ class _HomeState extends State<Home> {
   Future<void> poll() async {
     final status = engine.status();
     final phase = status.split(' ').first;
-    final info =
-        status.length > phase.length ? status.substring(phase.length + 1) : '';
+    final remotePaused = phase == 'viewing' && status.endsWith(' paused');
+    final info = phase == 'viewing'
+        ? status.split(' ')[1]
+        : status.length > phase.length
+            ? status.substring(phase.length + 1)
+            : '';
     if (phase == 'error' || phase == 'ended') {
       end(info);
       return;
     }
     final nextMetrics = phase == 'viewing' ? engine.stats() : '';
+    final nextLayout = phase == 'viewing' ? engine.remoteLayout() : '';
     final entering = phase == 'viewing' && state != 'viewing';
     final nodes =
         (phase == 'viewing' || phase == 'sharing') ? engine.nodeStatus() : '';
     if (phase != state ||
+        (phase == 'viewing' && paused != remotePaused) ||
         info != detail ||
         metrics != nextMetrics ||
+        nextLayout != remoteLayout ||
         nodes != nodeState) {
       if (nodes != nodeState) updateNode(nodes, phase == 'viewing');
       setState(() {
         state = phase;
         detail = info;
         metrics = nextMetrics;
-        aspect = StreamStats.parse(metrics)?.aspect ?? aspect;
+        if (nextLayout != remoteLayout) {
+          remoteLayout = nextLayout;
+          remoteScreens = ShareScreen.parse(nextLayout, remote: true);
+          viewingScreen = 0;
+          zoom.value = Matrix4.identity();
+        }
+        if (phase == 'viewing') paused = remotePaused;
+        final nextAspect = paused ? null : StreamStats.parse(metrics)?.aspect;
+        if (nextAspect != null) {
+          if (aspect != null && (aspect! - nextAspect).abs() > 0.01) {
+            zoom.value = Matrix4.identity();
+          }
+          aspect = nextAspect;
+        }
       });
       if (phase == 'request') unawaited(window.invokeMethod<void>('request'));
     }
@@ -538,6 +708,7 @@ class _HomeState extends State<Home> {
 
   @override
   void dispose() {
+    window.setMethodCallHandler(null);
     if (timer?.isActive ?? false) engine.stop();
     timer?.cancel();
     engine.dispose();
@@ -555,12 +726,55 @@ class _HomeState extends State<Home> {
     return '客户端 · 便携包内的 PictrelMesh-source.zip\n服务端 · http://$address/source.tar.gz';
   }
 
+  static const repository = 'https://github.com/nulijiazaizhong/pictrelmesh';
+
   void about() => showDialog<void>(
       context: context,
       builder: (context) => AlertDialog(
-              title: const Text('PictrelMesh  0.4.0'),
-              content: SelectableText(
-                  '基于 RustDesk 与 RustDesk Server OSS 二次开发。\n本项目采用 GNU AGPL-3.0 许可。\n\n免费获取完整对应源码\n$source'),
+              scrollable: true,
+              title: const Text('PictrelMesh  0.6.2'),
+              content: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                        '基于 RustDesk 与 RustDesk Server OSS 二次开发。\n本项目采用 GNU AGPL-3.0 许可。'),
+                    const SizedBox(height: 18),
+                    const Text('GitHub 源码仓库',
+                        style: TextStyle(fontWeight: FontWeight.w600)),
+                    const SizedBox(height: 4),
+                    SelectableText(repository,
+                        style: TextStyle(color: colors.primary)),
+                    Wrap(spacing: 8, children: [
+                      TextButton.icon(
+                          onPressed: () async {
+                            final opened = await window
+                                .invokeMethod<bool>('openRepository');
+                            if (opened != true && context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                      content: Text('无法打开浏览器，请复制地址后访问')));
+                            }
+                          },
+                          icon: const Icon(Icons.open_in_new, size: 17),
+                          label: const Text('打开 GitHub')),
+                      TextButton.icon(
+                          onPressed: () async {
+                            await Clipboard.setData(
+                                const ClipboardData(text: repository));
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                      content: Text('已复制 GitHub 地址'),
+                                      duration: Duration(seconds: 2)));
+                            }
+                          },
+                          icon: const Icon(Icons.copy_outlined, size: 17),
+                          label: const Text('复制地址')),
+                    ]),
+                    const SizedBox(height: 8),
+                    SelectableText('当前版本对应源码\n$source',
+                        style: TextStyle(fontSize: 13, color: muted)),
+                  ]),
               actions: [
                 TextButton(
                     onPressed: () => showLicensePage(
@@ -570,13 +784,21 @@ class _HomeState extends State<Home> {
                     onPressed: () => Navigator.pop(context),
                     child: const Text('关闭'))
               ]));
-  Widget heading(String title, String hint) =>
+  Widget heading(String title, String hint, {IconData? icon}) =>
       Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text(title,
-            style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w700)),
-        const SizedBox(height: 10),
-        Text(hint, style: TextStyle(fontSize: 15, height: 1.55, color: muted)),
-        const SizedBox(height: 25)
+        Row(children: [
+          if (icon != null) ...[
+            Icon(icon, size: 26, color: colors.primary),
+            const SizedBox(width: 10)
+          ],
+          Expanded(
+              child: Text(title,
+                  style: const TextStyle(
+                      fontSize: 24, height: 1.3, fontWeight: FontWeight.w700))),
+        ]),
+        const SizedBox(height: 6),
+        Text(hint, style: TextStyle(fontSize: 14, height: 1.5, color: muted)),
+        SizedBox(height: MediaQuery.sizeOf(context).height < 470 ? 12 : 18)
       ]);
   Widget settingsPage() =>
       Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -615,125 +837,398 @@ class _HomeState extends State<Home> {
                 onPressed: () => openPage('profiles'), child: const Text('取消'))
         ])
       ]);
-  Widget homePage() =>
-      Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Align(
-            alignment: Alignment.centerLeft,
-            child: SegmentedButton<bool>(
-                showSelectedIcon: false,
-                segments: const [
-                  ButtonSegment(
-                      value: false,
-                      label: Text('分享我的屏幕'),
-                      icon: Icon(Icons.screen_share_outlined)),
-                  ButtonSegment(
-                      value: true,
-                      label: Text('观看屏幕'),
-                      icon: Icon(Icons.desktop_windows_outlined))
-                ],
-                selected: {watching},
-                onSelectionChanged: (s) => setState(() {
-                      watching = s.first;
-                      error = '';
-                    }))),
-        const SizedBox(height: 32),
-        if (watching) ...[
-          heading('输入分享 ID', '发送请求后，请等待分享者允许观看。'),
-          TextField(
-              controller: id,
-              autofocus: true,
-              onSubmitted: (_) => begin(),
-              keyboardType: TextInputType.number,
-              inputFormatters: [
-                FilteringTextInputFormatter.digitsOnly,
-                LengthLimitingTextInputFormatter(9)
-              ],
-              style: const TextStyle(fontSize: 23, letterSpacing: 3),
-              decoration: const InputDecoration(
-                  hintText: '9 位分享 ID',
-                  hintStyle: TextStyle(fontSize: 16, letterSpacing: 0))),
-          const SizedBox(height: 18)
-        ] else
-          heading('分享你的主屏幕', '先生成分享 ID。你确认观看请求后，对方才能看到画面和光标。'),
-        FilledButton.icon(
-            onPressed: begin,
-            icon: Icon(
-                watching ? Icons.arrow_forward : Icons.screen_share_outlined),
-            label: Text(watching ? '请求观看' : '开始分享')),
-        const SizedBox(height: 16),
-        Row(children: [
-          Icon(Icons.visibility_outlined, size: 17, color: muted),
-          const SizedBox(width: 8),
-          Flexible(
-              child: Text('仅供观看，键盘和鼠标由分享者操作', style: TextStyle(color: muted)))
-        ])
-      ]);
+  Widget screenSelector({bool viewer = false}) {
+    final choices = viewer ? remoteScreens : screens;
+    final chosen = viewer
+        ? choices.firstWhere((s) => s.handle == viewingScreen,
+            orElse: () => choices.last)
+        : screen;
+    if (chosen == null) {
+      return TextButton.icon(
+          onPressed: refreshScreens,
+          icon: const Icon(Icons.refresh),
+          label: const Text('未识别到屏幕，点击重新检测'));
+    }
+    final session = generation;
+    final previousLayout = layout;
+    final live = state == 'sharing';
+    final multiple = choices.length > 1;
+    final compact = viewer && MediaQuery.sizeOf(context).width < 660;
+    Widget row(ShareScreen item, {bool menu = false}) => Row(children: [
+          ScreenDiagram(choices, item),
+          const SizedBox(width: 12),
+          Expanded(
+              child: Wrap(
+                  spacing: 12,
+                  runSpacing: 2,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                Text(item.label,
+                    style: TextStyle(
+                        color: colors.onSurface,
+                        fontWeight: FontWeight.w600,
+                        fontSize: 15)),
+                Text(item.description,
+                    style: TextStyle(fontSize: 13, color: muted)),
+              ])),
+          if (menu && chosen == item)
+            Icon(Icons.check, size: 19, color: colors.primary),
+          if (!menu && multiple)
+            Icon(Icons.expand_more, size: 20, color: muted),
+        ]);
+    return Padding(
+        padding: viewer ? EdgeInsets.zero : const EdgeInsets.only(bottom: 20),
+        child: PopupMenuButton<ShareScreen>(
+          tooltip: viewer
+              ? '切换观看屏幕'
+              : live
+                  ? '切换分享屏幕'
+                  : '选择分享屏幕',
+          enabled: multiple,
+          constraints: const BoxConstraints.tightFor(width: 380),
+          onSelected: (target) {
+            if (!mounted || session != generation || chosen == target) return;
+            if (viewer) {
+              if (state != 'viewing' || paused || choices != remoteScreens) {
+                return;
+              }
+              if (engine.viewScreen(target.handle) == 1) {
+                zoom.value = Matrix4.identity();
+                setState(() => viewingScreen = target.handle);
+              }
+              return;
+            }
+            if (previousLayout != layout ||
+                watching ||
+                (live && state != 'sharing')) return;
+            if (live && !paused && !applyScreen(target)) return;
+            setState(() {
+              screen = target;
+              error = '';
+            });
+          },
+          itemBuilder: (_) => [
+            for (final item in choices)
+              PopupMenuItem(
+                  value: item,
+                  height: 52,
+                  child: Semantics(
+                      selected: chosen == item, child: row(item, menu: true)))
+          ],
+          child: viewer
+              ? Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                    Icon(
+                        chosen.handle == 0
+                            ? Icons.devices_outlined
+                            : Icons.desktop_windows_outlined,
+                        color: colors.primary,
+                        size: 20,
+                        semanticLabel: compact ? chosen.label : null),
+                    if (!compact) ...[
+                      const SizedBox(width: 8),
+                      Text(chosen.label,
+                          style:
+                              TextStyle(color: colors.onSurface, fontSize: 13)),
+                      const SizedBox(width: 4),
+                      const Icon(Icons.expand_more, size: 18),
+                    ],
+                  ]),
+                )
+              : InputDecorator(
+                  decoration: InputDecoration(
+                      labelText: live ? '切换分享屏幕' : '分享范围',
+                      isDense: true,
+                      contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 14, vertical: 16),
+                      enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          borderSide:
+                              BorderSide(color: colors.outlineVariant))),
+                  child: row(chosen)),
+        ));
+  }
+
+  Widget screenOptions() {
+    final size = MediaQuery.sizeOf(context);
+    if (screens.length < 3 ||
+        screens.length > 4 ||
+        size.width < 600 ||
+        size.height < 470 ||
+        MediaQuery.textScalerOf(context).scale(14) > 16) {
+      return screenSelector();
+    }
+    Widget option(ShareScreen item) {
+      final active = screen == item;
+      final shape = RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: BorderSide(
+              color: active ? colors.primary : colors.outlineVariant,
+              width: active ? 1.5 : 1));
+      return Expanded(
+          child: Semantics(
+              selected: active,
+              button: true,
+              child: Material(
+                color: active
+                    ? Color.alphaBlend(
+                        colors.primary.withOpacity(.075), colors.surface)
+                    : colors.surface,
+                shape: shape,
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                    onTap: () => setState(() {
+                          screen = item;
+                          error = '';
+                        }),
+                    child: Stack(children: [
+                      Padding(
+                          padding: const EdgeInsets.symmetric(
+                              vertical: 14, horizontal: 6),
+                          child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Center(
+                                    child: ScreenDiagram(screens, item,
+                                        large: true)),
+                                const SizedBox(height: 10),
+                                Text(item.label,
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.w600,
+                                        color: active
+                                            ? colors.primary
+                                            : colors.onSurface)),
+                                const SizedBox(height: 4),
+                                FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    child: Text(item.description,
+                                        style: TextStyle(
+                                            color: muted,
+                                            fontSize: 12,
+                                            fontFeatures: const [
+                                              ui.FontFeature.tabularFigures()
+                                            ]))),
+                              ])),
+                      if (active)
+                        Positioned(
+                            top: 8,
+                            right: 8,
+                            child: Icon(Icons.check_circle,
+                                size: 17, color: colors.primary)),
+                    ])),
+              )));
+    }
+
+    return Padding(
+        padding: const EdgeInsets.only(bottom: 20),
+        child: Row(children: [
+          for (final item in screens) ...[
+            if (item != screens.first) const SizedBox(width: 10),
+            option(item)
+          ]
+        ]));
+  }
+
+  Widget homePage() {
+    Widget tab(bool view, String label, IconData icon) {
+      final active = view == watching;
+      return Expanded(
+          child: Semantics(
+              selected: active,
+              child: TextButton.icon(
+                  style: TextButton.styleFrom(
+                      backgroundColor:
+                          active ? colors.surface : Colors.transparent,
+                      foregroundColor: active ? colors.primary : muted,
+                      minimumSize: const Size(0, 42),
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8),
+                          side: BorderSide(
+                              color: active
+                                  ? colors.outlineVariant
+                                  : Colors.transparent))),
+                  icon: Icon(icon, size: 19),
+                  label: Text(label,
+                      style: TextStyle(
+                          fontWeight:
+                              active ? FontWeight.w700 : FontWeight.w500)),
+                  onPressed: () => setState(() {
+                        watching = view;
+                        error = '';
+                      }))));
+    }
+
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Container(
+          padding: const EdgeInsets.all(4),
+          decoration: BoxDecoration(
+              color: colors.surfaceContainerHighest,
+              borderRadius: BorderRadius.circular(12)),
+          child: Row(children: [
+            tab(false, '分享我的屏幕', Icons.screen_share_outlined),
+            tab(true, '观看屏幕', Icons.desktop_windows_outlined)
+          ])),
+      SizedBox(height: MediaQuery.sizeOf(context).height < 470 ? 16 : 26),
+      if (watching) ...[
+        heading('输入分享 ID', '输入对方发来的 9 位数字，对方允许后即可观看。'),
+        TextField(
+            controller: id,
+            autofocus: true,
+            onSubmitted: (_) => begin(),
+            keyboardType: TextInputType.number,
+            textAlign: TextAlign.center,
+            inputFormatters: [
+              FilteringTextInputFormatter.digitsOnly,
+              LengthLimitingTextInputFormatter(9)
+            ],
+            style: const TextStyle(
+                fontSize: 26,
+                fontWeight: FontWeight.w600,
+                letterSpacing: 5,
+                fontFeatures: [ui.FontFeature.tabularFigures()]),
+            decoration: const InputDecoration(
+                hintText: '9 位分享 ID',
+                hintStyle: TextStyle(
+                    fontSize: 16,
+                    letterSpacing: 0,
+                    fontWeight: FontWeight.w400))),
+        const SizedBox(height: 20)
+      ] else ...[
+        heading('选择分享范围', '先生成分享 ID，你允许后对方才能看到画面。'),
+        screenOptions(),
+      ],
+      FilledButton.icon(
+          onPressed: watching || screen != null ? begin : null,
+          icon: Icon(
+              watching ? Icons.arrow_forward : Icons.screen_share_outlined,
+              size: 20),
+          label: Text(watching ? '请求观看' : '开始分享'))
+    ]);
+  }
+
+  Widget sessionActions(Widget first, Widget second) =>
+      LayoutBuilder(builder: (context, box) {
+        if (box.maxWidth < 320 ||
+            MediaQuery.textScalerOf(context).scale(15) > 20) {
+          return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [first, const SizedBox(height: 10), second]);
+        }
+        return Row(children: [
+          Expanded(child: first),
+          const SizedBox(width: 12),
+          Expanded(child: second)
+        ]);
+      });
+
   Widget sessionPage() {
     if (state == 'request') {
       return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        heading('允许对方观看主屏幕？', '请求来自 $detail。允许后，对方将看到主屏幕上的所有内容。请求在 30 秒后过期。'),
-        Wrap(spacing: 16, runSpacing: 12, children: [
-          OutlinedButton(
-              onPressed: () => engine.decide(0), child: const Text('拒绝')),
-          FilledButton(
-              onPressed: () => engine.decide(1), child: const Text('允许观看'))
-        ])
+        heading('允许对方观看${screen?.label ?? '屏幕'}？',
+            '请求来自 $detail，30 秒后过期。\n对方将看到所选范围内的所有窗口和通知。',
+            icon: Icons.visibility_outlined),
+        screenSelector(),
+        sessionActions(
+            OutlinedButton(
+                onPressed: () => engine.decide(0), child: const Text('拒绝')),
+            FilledButton(
+                onPressed: screen == null
+                    ? null
+                    : () {
+                        if (applyScreen(screen!)) {
+                          engine.decide(1);
+                          openPage('connecting');
+                        }
+                      },
+                child: const Text('允许观看')))
       ]);
     }
     final live = state == 'sharing';
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       if (state == 'waiting') ...[
-        heading('等待观看请求', '将这个分享 ID 告诉对方。当前还没有发送画面。'),
-        Wrap(
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 16,
-            children: [
-              SelectableText(
-                  detail
-                      .replaceAllMapped(RegExp(r'\d{3}'), (m) => '${m[0]} ')
-                      .trim(),
-                  style: TextStyle(
-                      fontSize: 38,
-                      letterSpacing: 2,
-                      color: colors.primary,
-                      fontWeight: FontWeight.w700,
-                      fontFeatures: const [ui.FontFeature.tabularFigures()])),
-              IconButton(
-                  tooltip: '复制分享 ID',
+        heading('等待观看请求', '将分享 ID 发给对方。你允许观看后才会开始传输画面。',
+            icon: Icons.schedule_outlined),
+        Container(
+            padding: const EdgeInsets.fromLTRB(18, 12, 10, 12),
+            decoration: BoxDecoration(
+                color: colors.surfaceContainer,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: colors.outlineVariant)),
+            child: Row(children: [
+              Expanded(
+                  child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: SelectableText(
+                          detail
+                              .replaceAllMapped(
+                                  RegExp(r'\d{3}'), (m) => '${m[0]} ')
+                              .trim(),
+                          style: TextStyle(
+                              fontSize: 38,
+                              letterSpacing: 2,
+                              color: colors.primary,
+                              fontWeight: FontWeight.w700,
+                              fontFeatures: const [
+                                ui.FontFeature.tabularFigures()
+                              ])))),
+              TextButton.icon(
                   onPressed: () {
                     Clipboard.setData(ClipboardData(text: detail));
                     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
                         content: Text('已复制分享 ID'),
                         duration: Duration(seconds: 1)));
                   },
-                  icon: const Icon(Icons.copy))
-            ]),
-        const SizedBox(height: 32)
-      ] else if (live)
-        heading(
-            '正在共享主屏幕',
-            switchingTo == null
-                ? '1 人正在观看 · $route · 加密传输'
-                : '正在切换到 ${profiles[switchingTo!].name} · 加密传输')
-      else ...[
+                  icon: const Icon(Icons.copy_outlined, size: 18),
+                  label: const Text('复制分享 ID'))
+            ])),
+        const SizedBox(height: 20),
+        screenSelector(),
+      ] else if (live) ...[
+        if (paused)
+          heading('已暂停分享', '连接已保留。点击「继续分享」才会发送所选画面。',
+              icon: Icons.pause_circle_outline)
+        else
+          heading(
+              '正在分享${screen?.label ?? '屏幕'}',
+              switchingTo == null
+                  ? '1 人正在观看 · $route · 加密传输'
+                  : '正在切换到 ${profiles[switchingTo!].name} · 加密传输',
+              icon: Icons.screen_share_outlined),
+        screenSelector(),
+      ] else ...[
         const LinearProgressIndicator(),
         const SizedBox(height: 28),
         heading(state == 'asking' ? '等待分享者确认' : '正在建立连接',
             state == 'asking' ? '对方允许后将自动显示画面。' : savedHost)
       ],
-      FilledButton.icon(
-          style: live
-              ? FilledButton.styleFrom(
-                  backgroundColor: colors.error,
-                  foregroundColor: colors.onError)
-              : null,
-          onPressed: () => end(),
-          icon: Icon(live ? Icons.stop : Icons.close),
-          label: Text(live
-              ? '停止分享'
-              : state == 'waiting'
-                  ? '取消分享'
-                  : '取消连接'))
+      if (live)
+        sessionActions(
+            paused
+                ? FilledButton.icon(
+                    onPressed: togglePause,
+                    icon: const Icon(Icons.play_arrow),
+                    label: const Text('继续分享'))
+                : OutlinedButton.icon(
+                    onPressed: togglePause,
+                    icon: const Icon(Icons.pause),
+                    label: const Text('暂停分享')),
+            FilledButton.icon(
+                style: FilledButton.styleFrom(
+                    backgroundColor: const Color(0xffbd303c),
+                    foregroundColor: Colors.white),
+                onPressed: () => end(),
+                icon: const Icon(Icons.stop),
+                label: const Text('停止分享')))
+      else
+        FilledButton.icon(
+            onPressed: () => end(),
+            icon: const Icon(Icons.close),
+            label: Text(state == 'waiting' ? '取消分享' : '取消连接'))
     ]);
   }
 
@@ -751,19 +1246,38 @@ class _HomeState extends State<Home> {
                   body: Column(children: [
                     Expanded(
                         child: Stack(fit: StackFit.expand, children: [
-                      textureId == null || aspect == null
-                          ? const Center(child: CircularProgressIndicator())
-                          : InteractiveViewer(
-                              transformationController: zoom,
-                              maxScale: 6,
-                              child: Center(
-                                  child: AspectRatio(
-                                      aspectRatio: aspect!,
-                                      child: Texture(
-                                          textureId: textureId!,
-                                          filterQuality: FilterQuality.low)))),
+                      if (paused)
+                        const Center(
+                            child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                              Icon(Icons.pause_circle_outline,
+                                  size: 48, color: Colors.white70),
+                              SizedBox(height: 14),
+                              Text('对方已暂停分享',
+                                  style: TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 20,
+                                      fontWeight: FontWeight.w600)),
+                              SizedBox(height: 8),
+                              Text('对方继续分享后，画面会自动恢复',
+                                  style: TextStyle(color: Colors.white70)),
+                            ]))
+                      else if (textureId == null || aspect == null)
+                        const Center(child: CircularProgressIndicator())
+                      else
+                        InteractiveViewer(
+                            transformationController: zoom,
+                            maxScale: 6,
+                            child: Center(
+                                child: AspectRatio(
+                                    aspectRatio: aspect!,
+                                    child: Texture(
+                                        textureId: textureId!,
+                                        filterQuality: FilterQuality.low)))),
                       if (StreamStats.parse(metrics)
-                          case final StreamStats stats when showPanel)
+                          case final StreamStats stats
+                          when showPanel && !paused)
                         StreamPanel(
                             stats: stats,
                             preferredRoute: preferredRoute,
@@ -783,50 +1297,81 @@ class _HomeState extends State<Home> {
                               });
                             }),
                     ])),
-                    Material(
-                        color: colors.surface,
-                        child: IconTheme(
-                            data: IconThemeData(color: colors.onSurface),
-                            child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 12, vertical: 6),
-                                child: Row(children: [
-                                  Expanded(
-                                      child: Align(
-                                          alignment: Alignment.centerLeft,
-                                          child: serverSelector(
-                                              profiles[sessionNode],
-                                              live: true))),
-                                  widget.appearance,
-                                  IconButton(
-                                      tooltip: showPanel ? '隐藏悬浮窗' : '显示悬浮窗',
-                                      color: showPanel ? colors.primary : muted,
-                                      icon: const Icon(
-                                          Icons.monitor_heart_outlined),
-                                      onPressed: () => setState(
-                                          () => showPanel = !showPanel)),
-                                  IconButton(
-                                      tooltip: '适应窗口',
-                                      onPressed: () =>
-                                          zoom.value = Matrix4.identity(),
-                                      icon: const Icon(
-                                          Icons.fit_screen_outlined)),
-                                  IconButton(
-                                      tooltip: '全屏 F11',
-                                      onPressed: () => fullscreen(!full),
-                                      icon: Icon(full
-                                          ? Icons.fullscreen_exit
-                                          : Icons.fullscreen)),
-                                  const SizedBox(width: 8),
-                                  FilledButton(
-                                      style: FilledButton.styleFrom(
-                                          minimumSize: const Size(80, 38),
-                                          foregroundColor: colors.onError,
-                                          backgroundColor: colors.error),
-                                      onPressed: () => end(),
-                                      child: const Text('退出观看'))
-                                ]))))
+                    viewerToolbar()
                   ]))));
+
+  Widget viewerToolbar() {
+    final width = MediaQuery.sizeOf(context).width;
+    final small = width < 500;
+    final tools = Row(mainAxisSize: MainAxisSize.min, children: [
+      widget.appearance,
+      if (!paused) ...[
+        IconButton(
+            tooltip: showPanel ? '隐藏悬浮窗' : '显示悬浮窗',
+            isSelected: showPanel,
+            style: IconButton.styleFrom(
+                foregroundColor: showPanel ? colors.primary : muted,
+                backgroundColor:
+                    showPanel ? colors.primary.withOpacity(.1) : null),
+            icon: const Icon(Icons.monitor_heart_outlined),
+            onPressed: () => setState(() => showPanel = !showPanel)),
+        IconButton(
+            tooltip: '适应窗口',
+            onPressed: () => zoom.value = Matrix4.identity(),
+            icon: const Icon(Icons.fit_screen_outlined)),
+      ],
+      IconButton(
+          tooltip: full ? '退出全屏 Esc' : '全屏 F11',
+          onPressed: () => fullscreen(!full),
+          icon: Icon(full ? Icons.fullscreen_exit : Icons.fullscreen)),
+      if (small)
+        IconButton(
+            tooltip: '退出观看',
+            color: colors.error,
+            onPressed: () => end(),
+            icon: const Icon(Icons.logout))
+      else ...[
+        const SizedBox(width: 10),
+        TextButton.icon(
+            style: TextButton.styleFrom(
+                foregroundColor: colors.error,
+                backgroundColor: colors.error.withOpacity(.1),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8))),
+            onPressed: () => end(),
+            icon: const Icon(Icons.logout, size: 17),
+            label: const Text('退出观看'))
+      ]
+    ]);
+    return Material(
+        color: colors.surface,
+        child: Container(
+          decoration: BoxDecoration(
+              border: Border(top: BorderSide(color: colors.outlineVariant))),
+          padding:
+              EdgeInsets.symmetric(horizontal: small ? 6 : 14, vertical: 4),
+          child: Column(children: [
+            Row(children: [
+              if (remoteScreens.isNotEmpty && !paused) ...[
+                screenSelector(viewer: true),
+                Container(
+                    height: 18,
+                    width: 1,
+                    color: colors.outlineVariant,
+                    margin: const EdgeInsets.only(right: 10)),
+              ],
+              Expanded(
+                  child: Align(
+                      alignment: Alignment.centerLeft,
+                      child:
+                          serverSelector(profiles[sessionNode], live: true))),
+              if (width >= 410) tools,
+            ]),
+            if (width < 410) FittedBox(fit: BoxFit.scaleDown, child: tools)
+          ]),
+        ));
+  }
+
   @override
   Widget build(BuildContext context) {
     if (state == 'viewing') return viewer();
@@ -834,15 +1379,20 @@ class _HomeState extends State<Home> {
         body: Column(children: [
       Container(
           color: colors.surface,
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
           child: Row(children: [
-            Icon(Icons.airplay_rounded, color: colors.primary, size: 28),
-            const SizedBox(width: 10),
+            Icon(Icons.airplay_rounded, color: colors.primary, size: 26),
+            const SizedBox(width: 9),
             const Expanded(
                 child: Text('PictrelMesh',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style:
-                        TextStyle(fontSize: 19, fontWeight: FontWeight.w700))),
-            TextButton(onPressed: about, child: const Text('关于与源码')),
+                        TextStyle(fontSize: 18, fontWeight: FontWeight.w700))),
+            IconButton(
+                onPressed: about,
+                tooltip: '关于与源码',
+                icon: const Icon(Icons.info_outline)),
             widget.appearance,
             if (state == 'home')
               IconButton(
@@ -850,13 +1400,15 @@ class _HomeState extends State<Home> {
                   icon: const Icon(Icons.settings_outlined),
                   onPressed: () => openPage('profiles'))
           ])),
+      const Divider(),
       Expanded(
           child: Center(
               child: SingleChildScrollView(
                   padding:
-                      const EdgeInsets.symmetric(horizontal: 32, vertical: 24),
+                      const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
                   child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 468),
+                      constraints:
+                          BoxConstraints(maxWidth: state == 'home' ? 520 : 468),
                       child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
@@ -880,14 +1432,35 @@ class _HomeState extends State<Home> {
       if ((state == 'sharing' ? profiles[sessionNode] : selected)
           case final ServerProfile server
           when state != 'settings' && state != 'profiles')
-        Padding(
-            padding: const EdgeInsets.fromLTRB(22, 0, 22, 10),
-            child: state == 'home'
-                ? serverSelector(server)
-                : Text('${server.name} · ${server.host}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 13, color: muted)))
+        Container(
+            decoration: BoxDecoration(
+                color: colors.surface,
+                border: Border(top: BorderSide(color: colors.outlineVariant))),
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            constraints: const BoxConstraints(minHeight: 48),
+            child: Row(children: [
+              Expanded(
+                  child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: state == 'home'
+                          ? serverSelector(server)
+                          : Padding(
+                              padding: const EdgeInsets.only(left: 8),
+                              child: Text('${server.name} · ${server.host}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style:
+                                      TextStyle(fontSize: 13, color: muted))))),
+              const SizedBox(width: 8),
+              Tooltip(
+                  message: '仅供观看，键盘和鼠标由分享者操作',
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                    Icon(Icons.visibility_outlined, size: 16, color: muted),
+                    const SizedBox(width: 6),
+                    Text('仅供观看', style: TextStyle(color: muted, fontSize: 13)),
+                    const SizedBox(width: 8)
+                  ]))
+            ]))
     ]));
   }
 }

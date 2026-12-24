@@ -63,7 +63,7 @@ class StreamPanel extends StatefulWidget {
 }
 
 class _StreamPanelState extends State<StreamPanel> {
-  bool compact = false;
+  bool? compactOverride;
   Offset position = Offset.zero;
   final panel = GlobalKey();
   ColorScheme get colors => Theme.of(context).colorScheme;
@@ -175,6 +175,8 @@ class _StreamPanelState extends State<StreamPanel> {
     return Padding(
         padding: const EdgeInsets.all(10),
         child: LayoutBuilder(builder: (context, box) {
+          final compact =
+              compactOverride ?? (box.maxWidth < 640 || box.maxHeight < 380);
           Offset clamp(Offset point, Size size) => Offset(
               point.dx.clamp(
                   0.0, (box.maxWidth - size.width).clamp(0.0, box.maxWidth)),
@@ -186,20 +188,22 @@ class _StreamPanelState extends State<StreamPanel> {
                 child: RepaintBoundary(
                     key: panel,
                     child: Material(
-                        color: colors.surface.withOpacity(0.94),
-                        borderRadius: BorderRadius.circular(10),
+                        color: colors.surface.withOpacity(0.96),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                            side: BorderSide(color: colors.outlineVariant)),
                         clipBehavior: Clip.antiAlias,
                         child: DefaultTextStyle(
                             style: TextStyle(
                                 fontFamily: 'Microsoft YaHei UI',
-                                fontSize: 12,
+                                fontSize: 13,
                                 height: 1.35,
                                 color: colors.onSurface,
                                 fontFeatures: const [
                                   FontFeature.tabularFigures()
                                 ]),
                             child: SizedBox(
-                                width: 172,
+                                width: compact ? 152 : 184,
                                 child: SingleChildScrollView(
                                     child: Column(
                                         mainAxisSize: MainAxisSize.min,
@@ -257,8 +261,8 @@ class _StreamPanelState extends State<StreamPanel> {
                                                 ))),
                                         IconButton(
                                             tooltip: compact ? '展开指标' : '收起指标',
-                                            onPressed: () => setState(
-                                                () => compact = !compact),
+                                            onPressed: () => setState(() =>
+                                                compactOverride = !compact),
                                             visualDensity:
                                                 VisualDensity.compact,
                                             iconSize: 18,
@@ -268,12 +272,13 @@ class _StreamPanelState extends State<StreamPanel> {
                                                 : Icons.expand_less))
                                       ]),
                                       if (!compact) ...[
+                                        const Divider(height: 1),
+                                        const SizedBox(height: 7),
                                         metric('分辨率', data.resolution),
-                                        metric('帧率', '${data.fps} FPS'),
-                                        frameRateMenu(),
                                         metric('码率', '${data.bitrate} Mbps'),
                                         metric('解码', '${data.decode} ms'),
-                                        const SizedBox(height: 6),
+                                        metric('帧率', '${data.fps} FPS'),
+                                        frameRateMenu(),
                                         const Divider(height: 1),
                                         Row(children: [
                                           selector(true),

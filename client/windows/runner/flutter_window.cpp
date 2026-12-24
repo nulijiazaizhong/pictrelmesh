@@ -1,6 +1,7 @@
 #include "flutter_window.h"
 
 #include <optional>
+#include <shellapi.h>
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
 
@@ -8,6 +9,7 @@
 #include <flutter_plugin_registrar.h>
 
 extern "C" {
+size_t mesh_displays(char* buffer, size_t capacity);
 void mesh_set_notifier(void (*callback)());
 const void* mesh_acquire(const uint8_t** pixels, size_t* width, size_t* height);
 void mesh_release(const void* handle);
@@ -79,6 +81,16 @@ bool FlutterWindow::OnCreate() {
       if (const auto* mode = std::get_if<std::string>(call.arguments())) {
         SetThemeMode(*mode);
       }
+    } else if (call.method_name() == "openRepository") {
+      const auto opened = ShellExecuteW(hwnd, L"open",
+          L"https://github.com/nulijiazaizhong/pictrelmesh", nullptr, nullptr, SW_SHOWNORMAL);
+      result->Success(flutter::EncodableValue(reinterpret_cast<INT_PTR>(opened) > 32));
+      return;
+    } else if (call.method_name() == "displays") {
+      char layout[4096];
+      const auto size = mesh_displays(layout, sizeof(layout));
+      result->Success(flutter::EncodableValue(std::string(layout, size)));
+      return;
     } else if (call.method_name() == "texture") {
       ReleaseTexture();
       FlutterDesktopTextureInfo info{};
@@ -160,6 +172,13 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       limits->ptMinTrackSize = {540, 430};
       return 0;
     }
+    case WM_DISPLAYCHANGE:
+      if (flutter_controller_) {
+        flutter::MethodChannel<> channel(flutter_controller_->engine()->messenger(),
+            "pictrelmesh/window", &flutter::StandardMethodCodec::GetInstance());
+        channel.InvokeMethod("displaysChanged", nullptr);
+      }
+      break;
     case WM_FONTCHANGE:
       flutter_controller_->engine()->ReloadSystemFonts();
       break;

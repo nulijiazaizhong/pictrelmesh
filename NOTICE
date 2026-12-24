@@ -1,11 +1,11 @@
-PictrelMesh client 0.4.0 / server 0.1.0 — modified 2026-12-24. Licensed under GNU AGPL v3. See LICENSE.
+PictrelMesh client 0.6.2 / server 0.1.0 — modified 2026-12-24. Licensed under GNU AGPL v3. See LICENSE.
 
 Based on RustDesk, RustDesk Server OSS and hbb_common by Purslane Ltd and contributors.
 https://github.com/rustdesk/rustdesk/tree/1.5.5 (c8fcee54fa301850cbe22190e0c2dc38ba4f67bf)
 https://github.com/rustdesk/rustdesk-server/tree/1.1.16 (73523b31cfd25d77dee862e6fc9f5e1fb5e485ef)
 https://github.com/rustdesk/hbb_common/tree/83419b6549636ee39dacef7776c473f5802e08d6
 
-Adapted libs/scrap/src/dxgi/gdi.rs for primary display capture and software scaling.
+Adapted libs/scrap/src/dxgi/gdi.rs for multi-monitor capture and software scaling.
 Reused hbb_common BytesCodec and extended rendezvous.proto. Adapted NAT detection,
 registration, TCP connection negotiation, encrypted frames and relay pairing into
 a dedicated one-way sharing protocol with a single server process. The Flutter

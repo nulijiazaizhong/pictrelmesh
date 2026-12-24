@@ -277,6 +277,7 @@ mod tests {
         let server = "127.0.0.1:21116";
         let key = std::env::var("MESH_TEST_PUBLIC_KEY")?;
         let app = App::default();
+        *app.display.lock().unwrap() = Some(crate::gdi::primary());
         let viewer = async {
             let ep = Endpoint {
                 server: server.parse()?,
