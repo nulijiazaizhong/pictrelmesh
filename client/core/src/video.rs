@@ -1,97 +1,551 @@
-use crate::{gdi::CapturerGDI, App};
-use anyhow::{ensure, Result};
+use crate::{gdi::Capturer, App};
+use anyhow::{anyhow, ensure, Context, Result};
 use futures_util::{SinkExt, StreamExt};
 use mesh_protocol::Wire;
 use openh264::{
     decoder::Decoder,
-    encoder::{BitRate, Encoder, EncoderConfig, FrameRate, UsageType},
-    formats::{RgbaSliceU8, YUVBuffer, YUVSource},
+    encoder::{BitRate, Complexity, Encoder, EncoderConfig, FrameRate, RateControlMode, UsageType},
+    formats::{BgraSliceU8, YUVBuffer, YUVSource},
     OpenH264API,
 };
 use sodiumoxide::crypto::{
     kx::SessionKey,
     secretbox::{self, Key, Nonce},
 };
-use tokio::time::{timeout, Duration};
+use std::{future::pending, time::Instant};
+use tokio::{
+    sync::mpsc,
+    time::{timeout, Duration},
+};
 
 const IDLE: Duration = Duration::from_secs(6);
+const ROUTE: [&str; 2] = ["direct", "relay"];
+const PING: u8 = 255;
+const PROFILES: [(usize, u32); 5] = [
+    (540, 900_000),
+    (720, 2_000_000),
+    (1080, 5_000_000),
+    (1440, 9_000_000),
+    (2160, 18_000_000),
+];
+const RATES: [u8; 7] = [15, 24, 30, 60, 90, 120, 144];
 
-pub async fn verify(w: &mut Wire, keys: &(SessionKey, SessionKey), session: &[u8]) -> Result<()> {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Preset(u8);
+
+impl Preset {
+    pub fn new(quality: i32, fps: i32) -> Option<Self> {
+        let rate = RATES.iter().position(|&n| i32::from(n) == fps)?;
+        (0..PROFILES.len() as i32)
+            .contains(&quality)
+            .then_some(Self((rate as u8) << 4 | quality as u8))
+    }
+    fn parse(byte: u8) -> Result<Self> {
+        ensure!(
+            usize::from(byte >> 4) < RATES.len() && usize::from(byte & 15) < PROFILES.len(),
+            "无效的画质或帧率"
+        );
+        Ok(Self(byte))
+    }
+    fn quality(self) -> usize {
+        usize::from(self.0 & 15)
+    }
+    fn fps(self) -> u32 {
+        u32::from(RATES[usize::from(self.0 >> 4)])
+    }
+    fn period(self) -> Duration {
+        Duration::from_secs_f64(1.0 / self.fps() as f64)
+    }
+    fn encoder(self) -> Result<Encoder> {
+        // OpenH264 caps its rate-control timebase at 60. The session clock drives each encode call.
+        let fps = self.fps();
+        let timebase = fps.min(60);
+        let base = PROFILES[self.quality()].1;
+        let target = (base as f64 * (fps as f64 / 30.0).sqrt().max(1.0)) as u32;
+        let budget = (u64::from(target) * u64::from(timebase) / u64::from(fps)) as u32;
+        let config = EncoderConfig::new()
+            .bitrate(BitRate::from_bps(budget))
+            .rate_control_mode(RateControlMode::Bitrate)
+            .max_frame_rate(FrameRate::from_hz(timebase as f32))
+            .usage_type(UsageType::ScreenContentRealTime)
+            .complexity(Complexity::Low)
+            .num_threads(0)
+            .adaptive_quantization(false)
+            .background_detection(false)
+            .skip_frames(true);
+        Ok(Encoder::with_api_config(
+            OpenH264API::from_source(),
+            config,
+        )?)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct Preferences {
+    pub route: usize,
+    pub preset: Preset,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            route: 0,
+            preset: Preset::new(2, 30).unwrap(),
+        }
+    }
+}
+
+impl Preferences {
+    fn select(self, available: usize) -> Result<usize> {
+        ensure!(available != 0, "连接已断开，请重新发起观看");
+        Ok(if available == 2 || (available == 3 && self.route == 2) {
+            1
+        } else {
+            0
+        })
+    }
+}
+
+pub async fn verify(
+    w: &mut Wire,
+    keys: &(SessionKey, SessionKey),
+    session: &[u8],
+    route: u8,
+) -> Result<()> {
+    let (rx, tx) = keys;
     let nonce = secretbox::gen_nonce();
     let mut packet = nonce.0.to_vec();
-    packet.extend(secretbox::seal(session, &nonce, &Key(keys.1 .0)));
+    let mut proof = session.to_vec();
+    proof.extend([3, route]);
+    packet.extend(secretbox::seal(&proof, &nonce, &Key(tx.0)));
     w.send(packet.into()).await?;
-    let peer = w
-        .next()
-        .await
-        .ok_or_else(|| anyhow::anyhow!("对方已退出"))??;
-    ensure!(peer.len() == 24 + session.len() + secretbox::MACBYTES);
-    let n = Nonce::from_slice(&peer[..24]).ok_or_else(|| anyhow::anyhow!("无效会话"))?;
+    let peer = w.next().await.context("对方已退出")??;
     ensure!(
-        secretbox::open(&peer[24..], &n, &Key(keys.0 .0)).as_deref() == Ok(session),
-        "会话验证失败"
+        peer.len() == 24 + proof.len() + secretbox::MACBYTES,
+        "请将分享端和观看端都升级至 0.3.0"
+    );
+    let n = Nonce::from_slice(&peer[..24]).context("无效会话")?;
+    ensure!(
+        secretbox::open(&peer[24..], &n, &Key(rx.0)).as_ref() == Ok(&proof),
+        "会话验证失败，请确认两端都是 0.3.0"
     );
     Ok(())
 }
 
-fn nonce(n: u64) -> Nonce {
+// The two paths share directional session keys, so each has a distinct nonce space.
+fn next_nonce(route: usize, counter: &mut u64) -> Nonce {
+    *counter += 1;
     let mut bytes = [0; secretbox::NONCEBYTES];
-    bytes[..8].copy_from_slice(&n.to_le_bytes());
+    bytes[..8].copy_from_slice(&counter.to_le_bytes());
+    bytes[8] = route as u8;
     Nonce(bytes)
 }
 
-pub async fn capture(mut w: Wire, key: SessionKey) -> Result<()> {
-    let mut screen = CapturerGDI::new()?;
-    let size = screen.size;
-    let config = EncoderConfig::new()
-        .bitrate(BitRate::from_bps(3_500_000))
-        .max_frame_rate(FrameRate::from_hz(15.0))
-        .usage_type(UsageType::ScreenContentRealTime)
-        .skip_frames(true);
-    let mut encoder = Encoder::with_api_config(OpenH264API::from_source(), config)?;
-    let mut image = YUVBuffer::new(size.0, size.1);
-    let mut tick = tokio::time::interval(Duration::from_millis(67));
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let key = Key(key.0);
-    w.codec_mut().set_max_packet_length(1);
-    for n in 1u64.. {
-        tick.tick().await;
-        image.read_rgba8(RgbaSliceU8::new(screen.frame()?, size));
-        let data = encoder.encode(&image)?.to_vec();
-        let ciphertext = secretbox::seal(&data, &nonce(n), &key);
-        timeout(IDLE, w.send(ciphertext.into())).await??;
-        if n < 3 {
-            continue;
-        }
-        let Some(ack) = timeout(IDLE, w.next()).await? else {
-            return Ok(());
-        };
-        ensure!(ack?.as_ref() == [1], "会话只允许观看");
-    }
-    Ok(())
+struct Link {
+    wire: Wire,
+    sent: u64,
+    received: u64,
+    last: Instant,
 }
 
-pub async fn render(mut w: Wire, key: SessionKey, app: &App) -> Result<()> {
-    let mut decoder = Decoder::new()?;
-    let key = Key(key.0);
-    for n in 1u64.. {
-        let Some(packet) = timeout(IDLE, w.next()).await? else {
-            return Ok(());
+pub struct Links {
+    paths: [Option<Link>; 2],
+    rx: Key,
+    tx: Key,
+}
+
+impl Links {
+    pub fn new(paths: [Option<Wire>; 2], (rx, tx): (SessionKey, SessionKey), host: bool) -> Self {
+        let paths = paths.map(|path| {
+            path.map(|mut wire| {
+                wire.codec_mut().set_max_packet_length(if host {
+                    9 + secretbox::MACBYTES
+                } else {
+                    16 * 1024 * 1024
+                });
+                Link {
+                    wire,
+                    sent: 0,
+                    received: 0,
+                    last: Instant::now(),
+                }
+            })
+        });
+        Self {
+            paths,
+            rx: Key(rx.0),
+            tx: Key(tx.0),
+        }
+    }
+    fn available(&self) -> usize {
+        usize::from(self.paths[0].is_some()) + 2 * usize::from(self.paths[1].is_some())
+    }
+    async fn send(&mut self, i: usize, data: &[u8]) -> bool {
+        let Some(link) = &mut self.paths[i] else {
+            return false;
         };
-        let data = secretbox::open(&packet?, &nonce(n), &key)
-            .map_err(|_| anyhow::anyhow!("画面验证失败"))?;
-        if !data.is_empty() {
-            if let Some(image) = decoder.decode(&data)? {
-                let (width, height) = image.dimensions();
-                ensure!(width <= 1920 && height <= 1080, "画面尺寸超限");
-                let mut frame = vec![0; 8 + width * height * 4];
-                frame[..4].copy_from_slice(&(width as u32).to_le_bytes());
-                frame[4..8].copy_from_slice(&(height as u32).to_le_bytes());
-                image.write_rgba8(&mut frame[8..]);
-                *app.frame.lock().unwrap() = Some(frame);
+        let encrypted = secretbox::seal(data, &next_nonce(i, &mut link.sent), &self.tx);
+        if matches!(
+            timeout(Duration::from_secs(2), link.wire.send(encrypted.into())).await,
+            Ok(Ok(()))
+        ) {
+            return true;
+        }
+        self.paths[i] = None;
+        false
+    }
+    async fn read(link: &mut Option<Link>, i: usize, key: &Key) -> Result<Option<Vec<u8>>> {
+        let Some(link) = link else {
+            return pending().await;
+        };
+        let limit = IDLE.saturating_sub(link.last.elapsed());
+        let Ok(Some(Ok(packet))) = timeout(limit, link.wire.next()).await else {
+            return Ok(None);
+        };
+        let plain = secretbox::open(&packet, &next_nonce(i, &mut link.received), key)
+            .map_err(|_| anyhow!("会话数据验证失败"))?;
+        ensure!(plain.len() >= 9, "会话数据不完整");
+        link.last = Instant::now();
+        Ok(Some(plain))
+    }
+    async fn next(&mut self) -> Result<Option<(usize, Vec<u8>)>> {
+        loop {
+            if self.available() == 0 {
+                return Ok(None);
+            }
+            let [direct, relay] = &mut self.paths;
+            let (i, packet) = tokio::select! {
+                m=Self::read(direct,0,&self.rx)=>(0,m?),
+                m=Self::read(relay,1,&self.rx)=>(1,m?),
+            };
+            if let Some(data) = packet {
+                return Ok(Some((i, data)));
+            }
+            self.paths[i] = None;
+        }
+    }
+}
+
+struct Capture {
+    screen: Capturer,
+    encoder: Encoder,
+    image: YUVBuffer,
+}
+impl Capture {
+    fn new(preset: Preset) -> Result<Self> {
+        let screen = Capturer::new(PROFILES[preset.quality()].0)?;
+        let encoder = preset.encoder()?;
+        let image = YUVBuffer::new(screen.size.0, screen.size.1);
+        Ok(Self {
+            screen,
+            encoder,
+            image,
+        })
+    }
+    fn encode_into(&mut self, out: &mut Vec<u8>) -> Result<()> {
+        let size = self.screen.size;
+        self.image
+            .read_bgra8(BgraSliceU8::new(self.screen.frame()?, size));
+        self.encoder.encode(&self.image)?.write_vec(out);
+        Ok(())
+    }
+}
+
+fn number(data: &[u8]) -> u64 {
+    u64::from_le_bytes(data[1..9].try_into().unwrap())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Request {
+    route: usize,
+    preset: Preset,
+    epoch: u64,
+}
+
+impl Request {
+    fn header(self) -> Vec<u8> {
+        let mut data = vec![self.preset.0];
+        data.extend(self.epoch.to_le_bytes());
+        data
+    }
+}
+
+fn encode_frames(
+    mut jobs: mpsc::Receiver<Request>,
+    output: mpsc::Sender<Result<(Request, Vec<u8>)>>,
+) {
+    // DXGI/GDI resources stay on their owning thread. Only the network loop touches the sockets.
+    let mut encoder: Option<(Request, Capture)> = None;
+    while let Some(job) = jobs.blocking_recv() {
+        if output.is_closed() {
+            break;
+        }
+        let frame = (|| -> Result<_> {
+            if encoder
+                .as_ref()
+                .is_some_and(|(prev, _)| prev.preset != job.preset)
+            {
+                encoder = None;
+            }
+            if encoder.is_none() {
+                encoder = Some((job, Capture::new(job.preset)?));
+            }
+            let (prev, capture) = encoder.as_mut().context("采集初始化失败")?;
+            if job.epoch != prev.epoch {
+                capture.encoder.force_intra_frame();
+            }
+            *prev = job;
+            let mut data = job.header();
+            capture.encode_into(&mut data)?;
+            Ok((job, data))
+        })();
+        if output.blocking_send(frame).is_err() {
+            break;
+        }
+    }
+}
+
+pub async fn capture(mut links: Links, app: &App) -> Result<()> {
+    let (jobs, input) = mpsc::channel(1);
+    let (output, mut frames) = mpsc::channel(1);
+    tokio::task::spawn_blocking(move || encode_frames(input, output));
+    let mut active: Option<Request> = None;
+    let mut pending: Option<Request> = None;
+    let mut busy = false;
+    let mut next_due = Instant::now();
+    loop {
+        tokio::select! {
+            frame=frames.recv()=>{
+                let (job,data)=frame.context("视频编码线程已停止")??;
+                busy=false;
+                if active==Some(job) {links.send(job.route,&data).await;}
+            }
+            packet=links.next()=>{
+                let Some((i,request))=packet? else {return Ok(())};
+                ensure!(request.len()==9,"会话只允许观看");
+                if request[0]==PING {links.send(i,&request).await; continue;}
+                let job=Request{route:i,preset:Preset::parse(request[0])?,epoch:number(&request)};
+                if let Some(current)=active {
+                    if job.epoch<current.epoch {continue;}
+                    ensure!(job.epoch!=current.epoch || job==current,"无效的画质请求");
+                }
+                if active!=Some(job) {
+                    active=Some(job);
+                    pending=None;
+                    next_due=Instant::now();
+                    app.show(&format!("sharing {}",ROUTE[i]));
+                }
+                // A header-only reply retires a redundant pull before capture. Never drop encoded reference frames.
+                if pending.is_some() || Instant::now()+job.preset.period()/3 < next_due {
+                    links.send(i,&request).await;
+                }else{pending=Some(job);}
             }
         }
-        timeout(IDLE, w.send(vec![1].into())).await??;
+        if !busy {
+            if let Some(job) = pending.take() {
+                let period = job.preset.period();
+                next_due = next_due.max(Instant::now() - period / 3) + period;
+                jobs.try_send(job).context("无法提交采集请求")?;
+                busy = true;
+            }
+        }
     }
-    Ok(())
+}
+
+#[derive(Default)]
+struct Meter {
+    frames: u32,
+    bytes: usize,
+    fps: f64,
+    mbps: f64,
+    width: usize,
+    height: usize,
+    decode_ms: f64,
+    spare: Vec<u8>,
+}
+impl Meter {
+    fn display(&mut self, app: &App, decoder: &mut Decoder, data: &[u8]) -> Result<()> {
+        if data.is_empty() {
+            return Ok(());
+        }
+        self.bytes += data.len();
+        let start = Instant::now();
+        if let Some(image) = decoder.decode(data)? {
+            let (width, height) = image.dimensions();
+            ensure!(width <= 3840 && height <= 2160, "画面尺寸超限");
+            let mut frame = std::mem::take(&mut self.spare);
+            frame.resize(8 + width * height * 4, 0);
+            frame[..4].copy_from_slice(&(width as u32).to_le_bytes());
+            frame[4..8].copy_from_slice(&(height as u32).to_le_bytes());
+            image.write_rgba8(&mut frame[8..]);
+            self.decode_ms = start.elapsed().as_secs_f64() * 1000.0;
+            self.width = width;
+            self.height = height;
+            self.frames += 1;
+            self.spare = app.publish(frame);
+        }
+        Ok(())
+    }
+    fn sample(&mut self, secs: f64) {
+        self.fps = self.frames as f64 / secs;
+        self.mbps = self.bytes as f64 * 8.0 / 1e6 / secs;
+        self.frames = 0;
+        self.bytes = 0;
+    }
+}
+
+struct TimerResolution(bool);
+impl Drop for TimerResolution {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe {
+                winapi::um::timeapi::timeEndPeriod(1);
+            }
+        }
+    }
+}
+
+fn frame_clock(preset: Preset) -> tokio::time::Interval {
+    let period = preset.period();
+    let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    tick
+}
+
+#[derive(Default)]
+struct PathTiming {
+    baseline_ms: Option<u32>,
+    latest_ms: Option<u32>,
+    outstanding: Option<u64>,
+}
+
+impl PathTiming {
+    fn reply(&mut self, stamp: u64, now: u64) {
+        if self.outstanding != Some(stamp) {
+            return;
+        }
+        let elapsed = now.saturating_sub(stamp).div_ceil(1000) as u32;
+        self.latest_ms = Some(elapsed);
+        self.baseline_ms = Some(self.baseline_ms.map_or(elapsed, |old| old.min(elapsed)));
+        self.outstanding = None;
+    }
+
+    fn window(&self, fps: u32) -> u32 {
+        // Queueing delay must never increase the number of requests being queued.
+        let base = self.baseline_ms.unwrap_or(0).min(150);
+        let network = (fps * base).div_ceil(1000);
+        let congested = self.latest_ms.is_some_and(|ms| ms > base + 20);
+        (network + if congested { 0 } else { 2 }).clamp(2, 16)
+    }
+
+    fn display(&self) -> i64 {
+        self.latest_ms.map_or(-1, i64::from)
+    }
+}
+
+pub async fn render(mut links: Links, app: &App) -> Result<()> {
+    let _resolution = TimerResolution(unsafe { winapi::um::timeapi::timeBeginPeriod(1) == 0 });
+    let mut decoder = Decoder::new()?;
+    let start = Instant::now();
+    let mut sample = start;
+    let mut tick = frame_clock(Preferences::default().preset);
+    let mut timing = [PathTiming::default(), PathTiming::default()];
+    let mut epoch = 0u64;
+    let mut inflight = 0;
+    let mut active = None;
+    let mut meter = Meter::default();
+    loop {
+        tokio::select! {
+            packet=links.next()=>{
+                let Some((i,data))=packet? else {return Ok(())};
+                if data[0]==PING {
+                    timing[i].reply(number(&data),start.elapsed().as_micros() as u64);
+                } else if number(&data)==epoch {
+                    ensure!(active==Some((i,data[0])) && inflight>0,"无效画面");
+                    inflight-=1;
+                    meter.display(app,&mut decoder,&data[9..])?;
+                }
+            }
+            _=tick.tick()=>{
+                let available=links.available();
+                let prefs=*app.preferences.lock().unwrap();
+                let i=prefs.select(available)?;
+                let changed=active!=Some((i,prefs.preset.0));
+                if changed {
+                    tick=frame_clock(prefs.preset);
+                    active=Some((i,prefs.preset.0));
+                    epoch+=1;
+                    inflight=0;
+                    meter=Meter::default();
+                    decoder=Decoder::new()?;
+                    sample=Instant::now();
+                    app.show(&format!("viewing {}",ROUTE[i]));
+                }
+                let secs=sample.elapsed().as_secs_f64();
+                if secs>=1.0 || changed {
+                    if !changed {meter.sample(secs);}
+                    sample=Instant::now();
+                    for (route,path) in timing.iter_mut().enumerate(){
+                        if links.paths[route].is_none() || path.outstanding.is_some() {
+                            path.latest_ms=None;
+                            continue;
+                        }
+                        let stamp=start.elapsed().as_micros() as u64;
+                        let mut msg=vec![PING];
+                        msg.extend(stamp.to_le_bytes());
+                        path.outstanding=Some(stamp);
+                        links.send(route,&msg).await;
+                    }
+                }
+                let window=timing[i].window(prefs.preset.fps());
+                if inflight<window {
+                    let mut request=vec![prefs.preset.0];
+                    request.extend(epoch.to_le_bytes());
+                    if links.send(i,&request).await {inflight+=1;}
+                }
+                *app.stats.lock().unwrap()=format!("{} {} {} {} {} {:.1} {:.2} {} {} {:.1}",
+                    available,i,prefs.preset.quality(),timing[0].display(),timing[1].display(),meter.fps,meter.mbps,meter.width,meter.height,meter.decode_ms);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn presets_round_trip_and_reject_invalid_controls() {
+        for quality in 0..5 {
+            for fps in RATES {
+                let p = Preset::new(quality, fps.into()).unwrap();
+                assert_eq!(Preset::parse(p.0).unwrap(), p);
+                assert_eq!(p.fps(), u32::from(fps));
+                assert_eq!(p.quality(), quality as usize);
+            }
+        }
+        assert!(Preset::new(4, 145).is_none());
+        assert!(Preset::new(5, 60).is_none());
+        assert!(Preset::parse(PING).is_err());
+        assert!(Preset::parse(0x70).is_err());
+        assert_eq!(Preset::new(4, 144).unwrap().period().as_nanos(), 6_944_444);
+    }
+
+    #[test]
+    fn round_trip_4k_at_highest_preset() -> Result<()> {
+        let mut encoder = Preset::new(4, 144).unwrap().encoder()?;
+        let mut decoder = Decoder::new()?;
+        let app = App::default();
+        let mut meter = Meter::default();
+        let mut image = YUVBuffer::new(3840, 2160);
+        image.read_bgra8(BgraSliceU8::new(&vec![127; 3840 * 2160 * 4], (3840, 2160)));
+        let frame = encoder.encode(&image)?.to_vec();
+        meter.display(&app, &mut decoder, &frame)?;
+        assert_eq!((meter.width, meter.height), (3840, 2160));
+        assert_eq!(
+            app.frame.lock().unwrap().as_ref().unwrap().len(),
+            3840 * 2160 * 4 + 8
+        );
+        Ok(())
+    }
 }

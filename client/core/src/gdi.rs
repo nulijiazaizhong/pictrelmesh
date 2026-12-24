@@ -6,7 +6,7 @@ use std::{
     ptr::null_mut,
 };
 use winapi::{
-    shared::windef::{HBITMAP, HDC, HGDIOBJ},
+    shared::windef::{HBITMAP, HDC},
     um::{wingdi::*, winuser::*},
 };
 
@@ -33,23 +33,30 @@ pub fn interactive() -> bool {
     }
 }
 
-pub struct CapturerGDI {
+use std::ffi::c_void;
+extern "C" {
+    fn desktop_open(sw: u32, sh: u32, w: u32, h: u32) -> *mut c_void;
+    fn desktop_read(desktop: *mut c_void, dest: *mut u8) -> bool;
+    fn desktop_close(desktop: *mut c_void);
+}
+
+pub struct Capturer {
     screen: HDC,
     dc: HDC,
     bitmap: HBITMAP,
-    previous: HGDIOBJ,
+    desktop: *mut c_void,
     source: (i32, i32),
     pub size: (usize, usize),
-    pixels: Vec<u8>,
+    pixels: *mut u8,
 }
 
-impl CapturerGDI {
-    pub fn new() -> Result<Self> {
+impl Capturer {
+    pub fn new(max_height: usize) -> Result<Self> {
         unsafe {
             let source = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
             let scale = 1f64
-                .min(1920.0 / source.0 as f64)
-                .min(1080.0 / source.1 as f64);
+                .min((max_height * 16 / 9) as f64 / source.0 as f64)
+                .min(max_height as f64 / source.1 as f64);
             let width = (source.0 as f64 * scale) as usize & !1;
             let height = (source.1 as f64 * scale) as usize & !1;
             ensure!(width >= 16 && height >= 16, "无法识别主屏幕");
@@ -57,23 +64,36 @@ impl CapturerGDI {
                 screen: GetDC(null_mut()),
                 dc: null_mut(),
                 bitmap: null_mut(),
-                previous: null_mut(),
+                desktop: null_mut(),
                 source,
                 size: (width, height),
-                pixels: vec![0; width * height * 4],
+                pixels: null_mut(),
             };
             ensure!(!c.screen.is_null(), "无法读取主屏幕");
             c.dc = CreateCompatibleDC(c.screen);
-            c.bitmap = CreateCompatibleBitmap(c.screen, width as _, height as _);
-            ensure!(!c.dc.is_null() && !c.bitmap.is_null(), "创建画面缓冲区失败");
-            c.previous = SelectObject(c.dc, c.bitmap as _);
-            ensure!(!c.previous.is_null() && c.previous != HGDI_ERROR);
+            let mut bmi: BITMAPINFO = zeroed();
+            bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as _;
+            bmi.bmiHeader.biWidth = width as i32;
+            bmi.bmiHeader.biHeight = -(height as i32);
+            bmi.bmiHeader.biPlanes = 1;
+            bmi.bmiHeader.biBitCount = 32;
+            bmi.bmiHeader.biCompression = BI_RGB;
+            let mut ptr = null_mut();
+            c.bitmap = CreateDIBSection(c.screen, &bmi, DIB_RGB_COLORS, &mut ptr, null_mut(), 0);
+            ensure!(
+                !c.dc.is_null() && !c.bitmap.is_null() && !ptr.is_null(),
+                "创建画面缓冲区失败"
+            );
+            c.pixels = ptr.cast();
+            let previous = SelectObject(c.dc, c.bitmap as _);
+            ensure!(!previous.is_null() && previous != HGDI_ERROR);
+            c.desktop = desktop_open(source.0 as _, source.1 as _, width as _, height as _);
             SetStretchBltMode(c.dc, COLORONCOLOR);
             Ok(c)
         }
     }
 
-    pub fn frame(&mut self) -> Result<&mut [u8]> {
+    pub fn frame(&mut self) -> Result<&[u8]> {
         unsafe {
             let (w, h) = (self.size.0 as i32, self.size.1 as i32);
             let (sw, sh) = self.source;
@@ -83,22 +103,28 @@ impl CapturerGDI {
                     && sh == GetSystemMetrics(SM_CYSCREEN),
                 "桌面已锁定或显示器有变化，共享已停止"
             );
-            ensure!(
-                StretchBlt(
-                    self.dc,
-                    0,
-                    0,
-                    w,
-                    h,
-                    self.screen,
-                    0,
-                    0,
-                    sw,
-                    sh,
-                    SRCCOPY | CAPTUREBLT
-                ) != 0,
-                "屏幕采集失败"
-            );
+            if !self.desktop.is_null() && !desktop_read(self.desktop, self.pixels) {
+                desktop_close(self.desktop);
+                self.desktop = null_mut();
+            }
+            if self.desktop.is_null() {
+                ensure!(
+                    StretchBlt(
+                        self.dc,
+                        0,
+                        0,
+                        w,
+                        h,
+                        self.screen,
+                        0,
+                        0,
+                        sw,
+                        sh,
+                        SRCCOPY | CAPTUREBLT
+                    ) != 0,
+                    "屏幕采集失败"
+                );
+            }
             let mut cursor: CURSORINFO = zeroed();
             cursor.cbSize = size_of::<CURSORINFO>() as _;
             if GetCursorInfo(&mut cursor) != 0 && cursor.flags == CURSOR_SHOWING {
@@ -117,36 +143,19 @@ impl CapturerGDI {
                     );
                 }
             }
-            let mut bmi: BITMAPINFO = zeroed();
-            bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as _;
-            bmi.bmiHeader.biWidth = w;
-            bmi.bmiHeader.biHeight = -h;
-            bmi.bmiHeader.biPlanes = 1;
-            bmi.bmiHeader.biBitCount = 32;
-            bmi.bmiHeader.biCompression = BI_RGB;
-            SelectObject(self.dc, self.previous);
-            let lines = GetDIBits(
-                self.dc,
-                self.bitmap,
-                0,
-                h as _,
-                self.pixels.as_mut_ptr() as _,
-                &mut bmi,
-                DIB_RGB_COLORS,
-            );
-            SelectObject(self.dc, self.bitmap as _);
-            ensure!(lines == h, "屏幕读取失败");
-            for pixel in self.pixels.chunks_exact_mut(4) {
-                pixel.swap(0, 2);
-            }
-            Ok(&mut self.pixels)
+            GdiFlush();
+            Ok(std::slice::from_raw_parts(
+                self.pixels,
+                self.size.0 * self.size.1 * 4,
+            ))
         }
     }
 }
 
-impl Drop for CapturerGDI {
+impl Drop for Capturer {
     fn drop(&mut self) {
         unsafe {
+            desktop_close(self.desktop);
             if !self.dc.is_null() {
                 DeleteDC(self.dc);
             }

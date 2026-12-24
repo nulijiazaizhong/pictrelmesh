@@ -56,6 +56,7 @@ add_custom_target(mesh_core ALL
   COMMAND cargo build --locked --release -p pictrelmesh-core
   WORKING_DIRECTORY "${MESH_ROOT}" VERBATIM)
 add_dependencies(${BINARY_NAME} mesh_core)
+target_link_libraries(${BINARY_NAME} PRIVATE "${MESH_ROOT}/target/release/pictrelmesh_core.dll.lib")
 
 
 # Generated plugin build rules, which manage building the plugins and adding

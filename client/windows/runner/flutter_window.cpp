@@ -5,6 +5,48 @@
 #include <flutter/standard_method_codec.h>
 
 #include "flutter/generated_plugin_registrant.h"
+#include <flutter_plugin_registrar.h>
+
+extern "C" {
+void mesh_set_notifier(void (*callback)());
+const void* mesh_acquire(const uint8_t** pixels, size_t* width, size_t* height);
+void mesh_release(const void* handle);
+}
+
+namespace {
+FlutterDesktopTextureRegistrarRef textures = nullptr;
+int64_t texture_id = -1;
+
+struct Frame {
+  FlutterDesktopPixelBuffer buffer{};
+  const void* handle;
+};
+
+const FlutterDesktopPixelBuffer* AcquireFrame(size_t, size_t, void*) {
+  auto frame = std::make_unique<Frame>();
+  auto& buffer = frame->buffer;
+  frame->handle = mesh_acquire(&buffer.buffer, &buffer.width, &buffer.height);
+  if (!frame->handle) return nullptr;
+  buffer.release_callback = [](void* context) {
+    std::unique_ptr<Frame> owner(static_cast<Frame*>(context));
+    mesh_release(owner->handle);
+  };
+  buffer.release_context = frame.release();
+  return &buffer;
+}
+
+void NotifyFrame() {
+  FlutterDesktopTextureRegistrarMarkExternalTextureFrameAvailable(textures, texture_id);
+}
+
+void ReleaseTexture() {
+  mesh_set_notifier(nullptr);
+  if (texture_id >= 0) {
+    FlutterDesktopTextureRegistrarUnregisterExternalTexture(textures, texture_id, nullptr, nullptr);
+    texture_id = -1;
+  }
+}
+}  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
@@ -27,11 +69,33 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+  textures = FlutterDesktopRegistrarGetTextureRegistrar(
+      flutter_controller_->engine()->GetRegistrarForPlugin("PictrelMeshVideo"));
   flutter::MethodChannel<> window(flutter_controller_->engine()->messenger(),
       "pictrelmesh/window", &flutter::StandardMethodCodec::GetInstance());
   window.SetMethodCallHandler([this](const auto& call, auto result) {
     HWND hwnd = GetHandle();
-    if (call.method_name() == "enter" && !window_style_) {
+    if (call.method_name() == "theme") {
+      if (const auto* mode = std::get_if<std::string>(call.arguments())) {
+        SetThemeMode(*mode);
+      }
+    } else if (call.method_name() == "texture") {
+      ReleaseTexture();
+      FlutterDesktopTextureInfo info{};
+      info.type = kFlutterDesktopPixelBufferTexture;
+      info.pixel_buffer_config.callback = AcquireFrame;
+      texture_id = FlutterDesktopTextureRegistrarRegisterExternalTexture(textures, &info);
+      if (texture_id < 0) {
+        result->Error("texture", "Could not register video texture");
+        return;
+      }
+      mesh_set_notifier(NotifyFrame);
+      NotifyFrame();
+      result->Success(flutter::EncodableValue(texture_id));
+      return;
+    } else if (call.method_name() == "releaseTexture") {
+      ReleaseTexture();
+    } else if (call.method_name() == "enter" && !window_style_) {
       placement_.length = sizeof(placement_);
       GetWindowPlacement(hwnd, &placement_);
       window_style_ = GetWindowLongPtr(hwnd, GWL_STYLE);
@@ -69,6 +133,7 @@ bool FlutterWindow::OnCreate() {
 
 void FlutterWindow::OnDestroy() {
   if (flutter_controller_) {
+    ReleaseTexture();
     flutter_controller_ = nullptr;
   }
 

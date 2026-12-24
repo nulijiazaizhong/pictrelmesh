@@ -213,6 +213,9 @@ Win32Window::MessageHandler(HWND hwnd,
       }
       return 0;
 
+    case WM_SETTINGCHANGE:
+      if (theme_mode_ == "system") UpdateTheme(hwnd);
+      break;
     case WM_DWMCOLORIZATIONCOLORCHANGED:
       UpdateTheme(hwnd);
       return 0;
@@ -272,17 +275,19 @@ void Win32Window::OnDestroy() {
   // No-op; provided for subclasses.
 }
 
-void Win32Window::UpdateTheme(HWND const window) {
-  DWORD light_mode;
-  DWORD light_mode_size = sizeof(light_mode);
-  LSTATUS result = RegGetValue(HKEY_CURRENT_USER, kGetPreferredBrightnessRegKey,
-                               kGetPreferredBrightnessRegValue,
-                               RRF_RT_REG_DWORD, nullptr, &light_mode,
-                               &light_mode_size);
+void Win32Window::SetThemeMode(const std::string& mode) {
+  theme_mode_ = mode;
+  UpdateTheme(window_handle_);
+}
 
-  if (result == ERROR_SUCCESS) {
-    BOOL enable_dark_mode = light_mode == 0;
-    DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE,
-                          &enable_dark_mode, sizeof(enable_dark_mode));
+void Win32Window::UpdateTheme(HWND const window) {
+  BOOL dark = theme_mode_ == "dark";
+  if (theme_mode_ == "system") {
+    DWORD light_mode = 1;
+    DWORD size = sizeof(light_mode);
+    dark = RegGetValue(HKEY_CURRENT_USER, kGetPreferredBrightnessRegKey,
+                       kGetPreferredBrightnessRegValue, RRF_RT_REG_DWORD,
+                       nullptr, &light_mode, &size) == ERROR_SUCCESS && light_mode == 0;
   }
+  DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
 }

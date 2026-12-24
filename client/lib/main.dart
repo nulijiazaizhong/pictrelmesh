@@ -4,37 +4,66 @@ import 'dart:io';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'appearance.dart';
 import 'engine.dart';
+import 'stream_panel.dart';
 
-const green = Color(0xff006b59);
-const ink = Color(0xff142e2b);
-const muted = Color(0xff526765);
-const red = Color(0xffb02d35);
-const window = MethodChannel('pictrelmesh/window');
+void main() => runApp(
+    PictrelMesh(Directory('${Platform.environment['APPDATA']}\\PictrelMesh')));
 
-void main() => runApp(MaterialApp(
-    title: 'PictrelMesh',
-    debugShowCheckedModeBanner: false,
-    theme: ThemeData(
-      useMaterial3: true,
-      fontFamily: 'Microsoft YaHei UI',
-      colorScheme: ColorScheme.fromSeed(seedColor: green)
-          .copyWith(primary: green, onSurface: ink),
-      scaffoldBackgroundColor: const Color(0xfff7faf9),
-      filledButtonTheme: FilledButtonThemeData(
-          style: FilledButton.styleFrom(
-              minimumSize: const Size(128, 48),
-              shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(10)))),
-      inputDecorationTheme: InputDecorationTheme(
-          filled: true,
-          fillColor: Colors.white,
-          border: OutlineInputBorder(borderRadius: BorderRadius.circular(10))),
-    ),
-    home: const Home()));
+class PictrelMesh extends StatefulWidget {
+  const PictrelMesh(this.directory, {super.key});
+  final Directory directory;
+  @override
+  State<PictrelMesh> createState() => _PictrelMeshState();
+}
+
+class _PictrelMeshState extends State<PictrelMesh> {
+  late final preference =
+      File.fromUri(widget.directory.uri.resolve('theme.txt'));
+  late ThemeMode mode = readAppearance(preference);
+  final light = clientTheme(Brightness.light);
+  final dark = clientTheme(Brightness.dark);
+  final messenger = GlobalKey<ScaffoldMessengerState>();
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(window.invokeMethod<void>('theme', mode.name));
+  }
+
+  void changeTheme(ThemeMode next) {
+    setState(() => mode = next);
+    unawaited(window.invokeMethod<void>('theme', mode.name));
+    try {
+      widget.directory.createSync(recursive: true);
+      final tmp = File('${preference.path}.$pid.tmp');
+      tmp.writeAsStringSync(mode.name, flush: true);
+      tmp.renameSync(preference.path);
+    } on FileSystemException {
+      messenger.currentState?.showSnackBar(
+          const SnackBar(content: Text('已切换主题，但无法保存。请检查应用数据目录权限。')));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+        title: 'PictrelMesh',
+        debugShowCheckedModeBanner: false,
+        scaffoldMessengerKey: messenger,
+        theme: light,
+        darkTheme: dark,
+        themeMode: mode,
+        home: Home(
+            config: File.fromUri(widget.directory.uri.resolve('server.json')),
+            appearance: AppearanceMenu(mode: mode, onChanged: changeTheme)),
+      );
+}
 
 class Home extends StatefulWidget {
-  const Home({super.key});
+  const Home({super.key, required this.config, required this.appearance});
+  final File config;
+  final AppearanceMenu appearance;
   @override
   State<Home> createState() => _HomeState();
 }
@@ -44,13 +73,18 @@ class _HomeState extends State<Home> {
   final host = TextEditingController(),
       key = TextEditingController(),
       id = TextEditingController();
-  final config =
-      File('${Platform.environment['APPDATA']}\\PictrelMesh\\server.json');
+  File get config => widget.config;
+  ColorScheme get colors => Theme.of(context).colorScheme;
+  Color get muted => colors.onSurfaceVariant;
   final zoom = TransformationController();
   String state = 'home', detail = '', error = '', savedHost = '', savedKey = '';
-  bool watching = false, full = false, decoding = false;
+  bool watching = false, full = false;
   int generation = 0;
-  ui.Image? image;
+  bool showPanel = true;
+  String metrics = '';
+  int preferredRoute = 0, quality = 2, targetFps = 30;
+  int? textureId;
+  double? aspect;
   Timer? timer;
   String get route => detail == 'direct' ? '直连' : '中转';
   @override
@@ -115,6 +149,11 @@ class _HomeState extends State<Home> {
       return;
     }
     generation++;
+    metrics = '';
+    showPanel = true;
+    preferredRoute = 0;
+    quality = 2;
+    targetFps = 30;
     engine.start(savedHost, savedKey, watching ? id.text : '');
     setState(() {
       state = 'connecting';
@@ -134,8 +173,11 @@ class _HomeState extends State<Home> {
     timer?.cancel();
     engine.stop();
     fullscreen(false);
-    image?.dispose();
-    image = null;
+    if (state == 'viewing') {
+      unawaited(window.invokeMethod<void>('releaseTexture'));
+    }
+    textureId = null;
+    aspect = null;
     zoom.value = Matrix4.identity();
     setState(() {
       state = 'home';
@@ -153,30 +195,26 @@ class _HomeState extends State<Home> {
       end(info);
       return;
     }
-    if (phase != state || info != detail) {
+    final nextMetrics = phase == 'viewing' ? engine.stats() : '';
+    final entering = phase == 'viewing' && state != 'viewing';
+    if (phase != state || info != detail || metrics != nextMetrics) {
       setState(() {
         state = phase;
         detail = info;
+        metrics = nextMetrics;
+        aspect = StreamStats.parse(metrics)?.aspect ?? aspect;
       });
       if (phase == 'request') unawaited(window.invokeMethod<void>('request'));
     }
-    if (phase != 'viewing' || decoding) return;
+    if (!entering) return;
     final current = generation;
-    decoding = true;
     try {
-      final frame = await engine.frame();
-      if (frame == null) return;
-      if (!mounted || generation != current) {
-        frame.dispose();
-        return;
-      }
-      final old = image;
-      setState(() => image = frame);
-      old?.dispose();
-    } catch (e) {
+      final handle = await window.invokeMethod<int>('texture');
+      if (!mounted || generation != current) return;
+      if (handle == null) return end('无法初始化视频纹理');
+      setState(() => textureId = handle);
+    } on PlatformException {
       if (mounted && generation == current) end('画面显示失败，请重新连接');
-    } finally {
-      decoding = false;
     }
   }
 
@@ -188,7 +226,6 @@ class _HomeState extends State<Home> {
     host.dispose();
     key.dispose();
     id.dispose();
-    image?.dispose();
     zoom.dispose();
     super.dispose();
   }
@@ -196,13 +233,13 @@ class _HomeState extends State<Home> {
   String get source {
     if (savedHost.isEmpty) return '便携包内的 PictrelMesh-source.zip';
     final address = savedHost.contains(':') ? savedHost : '$savedHost:21116';
-    return 'http://$address/source.tar.gz';
+    return '客户端 · 便携包内的 PictrelMesh-source.zip\n服务端 · http://$address/source.tar.gz';
   }
 
   void about() => showDialog<void>(
       context: context,
       builder: (context) => AlertDialog(
-              title: const Text('PictrelMesh  0.1.0'),
+              title: const Text('PictrelMesh  0.3.2'),
               content: SelectableText(
                   '基于 RustDesk 与 RustDesk Server OSS 二次开发。\n本项目采用 GNU AGPL-3.0 许可。\n\n免费获取完整对应源码\n$source'),
               actions: [
@@ -219,8 +256,7 @@ class _HomeState extends State<Home> {
         Text(title,
             style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w700)),
         const SizedBox(height: 10),
-        Text(hint,
-            style: const TextStyle(fontSize: 15, height: 1.55, color: muted)),
+        Text(hint, style: TextStyle(fontSize: 15, height: 1.55, color: muted)),
         const SizedBox(height: 25)
       ]);
   Widget settingsPage() =>
@@ -300,9 +336,9 @@ class _HomeState extends State<Home> {
                 watching ? Icons.arrow_forward : Icons.screen_share_outlined),
             label: Text(watching ? '请求观看' : '开始分享')),
         const SizedBox(height: 16),
-        const Row(children: [
+        Row(children: [
           Icon(Icons.visibility_outlined, size: 17, color: muted),
-          SizedBox(width: 8),
+          const SizedBox(width: 8),
           Flexible(
               child: Text('仅供观看，键盘和鼠标由分享者操作', style: TextStyle(color: muted)))
         ])
@@ -331,12 +367,12 @@ class _HomeState extends State<Home> {
                   detail
                       .replaceAllMapped(RegExp(r'\d{3}'), (m) => '${m[0]} ')
                       .trim(),
-                  style: const TextStyle(
+                  style: TextStyle(
                       fontSize: 38,
                       letterSpacing: 2,
-                      color: green,
+                      color: colors.primary,
                       fontWeight: FontWeight.w700,
-                      fontFeatures: [ui.FontFeature.tabularFigures()])),
+                      fontFeatures: const [ui.FontFeature.tabularFigures()])),
               IconButton(
                   tooltip: '复制分享 ID',
                   onPressed: () {
@@ -357,7 +393,11 @@ class _HomeState extends State<Home> {
             state == 'asking' ? '对方允许后将自动显示画面。' : savedHost)
       ],
       FilledButton.icon(
-          style: live ? FilledButton.styleFrom(backgroundColor: red) : null,
+          style: live
+              ? FilledButton.styleFrom(
+                  backgroundColor: colors.error,
+                  foregroundColor: colors.onError)
+              : null,
           onPressed: () => end(),
           icon: Icon(live ? Icons.stop : Icons.close),
           label: Text(live
@@ -381,20 +421,39 @@ class _HomeState extends State<Home> {
                   backgroundColor: const Color(0xff101817),
                   body: Column(children: [
                     Expanded(
-                        child: image == null
-                            ? const Center(child: CircularProgressIndicator())
-                            : InteractiveViewer(
-                                transformationController: zoom,
-                                maxScale: 6,
-                                child: SizedBox.expand(
-                                    child: RawImage(
-                                        image: image,
-                                        fit: BoxFit.contain,
-                                        filterQuality: FilterQuality.medium)))),
+                        child: Stack(fit: StackFit.expand, children: [
+                      textureId == null || aspect == null
+                          ? const Center(child: CircularProgressIndicator())
+                          : InteractiveViewer(
+                              transformationController: zoom,
+                              maxScale: 6,
+                              child: Center(
+                                  child: AspectRatio(
+                                      aspectRatio: aspect!,
+                                      child: Texture(
+                                          textureId: textureId!,
+                                          filterQuality: FilterQuality.low)))),
+                      if (StreamStats.parse(metrics)
+                          case final StreamStats stats when showPanel)
+                        StreamPanel(
+                            stats: stats,
+                            preferredRoute: preferredRoute,
+                            quality: quality,
+                            targetFps: targetFps,
+                            onChange: (r, q, fps) {
+                              if (state != 'viewing') return;
+                              engine.preferences(r, q, fps);
+                              setState(() {
+                                preferredRoute = r;
+                                quality = q;
+                                targetFps = fps;
+                              });
+                            }),
+                    ])),
                     Material(
-                        color: const Color(0xff172826),
+                        color: colors.surface,
                         child: IconTheme(
-                            data: const IconThemeData(color: Colors.white),
+                            data: IconThemeData(color: colors.onSurface),
                             child: Padding(
                                 padding: const EdgeInsets.symmetric(
                                     horizontal: 12, vertical: 6),
@@ -402,8 +461,16 @@ class _HomeState extends State<Home> {
                                   Expanded(
                                       child: Text('仅观看 · $route',
                                           overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
-                                              color: Colors.white))),
+                                          style: TextStyle(
+                                              color: colors.onSurface))),
+                                  widget.appearance,
+                                  IconButton(
+                                      tooltip: showPanel ? '隐藏悬浮窗' : '显示悬浮窗',
+                                      color: showPanel ? colors.primary : muted,
+                                      icon: const Icon(
+                                          Icons.monitor_heart_outlined),
+                                      onPressed: () => setState(
+                                          () => showPanel = !showPanel)),
                                   IconButton(
                                       tooltip: '适应窗口',
                                       onPressed: () =>
@@ -420,7 +487,8 @@ class _HomeState extends State<Home> {
                                   FilledButton(
                                       style: FilledButton.styleFrom(
                                           minimumSize: const Size(80, 38),
-                                          backgroundColor: red),
+                                          foregroundColor: colors.onError,
+                                          backgroundColor: colors.error),
                                       onPressed: () => end(),
                                       child: const Text('退出观看'))
                                 ]))))
@@ -431,16 +499,17 @@ class _HomeState extends State<Home> {
     return Scaffold(
         body: Column(children: [
       Container(
-          color: Colors.white,
+          color: colors.surface,
           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
           child: Row(children: [
-            const Icon(Icons.airplay_rounded, color: green, size: 28),
+            Icon(Icons.airplay_rounded, color: colors.primary, size: 28),
             const SizedBox(width: 10),
             const Expanded(
                 child: Text('PictrelMesh',
                     style:
                         TextStyle(fontSize: 19, fontWeight: FontWeight.w700))),
             TextButton(onPressed: about, child: const Text('关于与源码')),
+            widget.appearance,
             if (state == 'home')
               IconButton(
                   tooltip: '服务器设置',
@@ -472,7 +541,8 @@ class _HomeState extends State<Home> {
                                   child: Semantics(
                                       liveRegion: true,
                                       child: Text(error,
-                                          style: const TextStyle(color: red))))
+                                          style:
+                                              TextStyle(color: colors.error))))
                           ]))))),
       if (savedHost.isNotEmpty && state != 'settings')
         Padding(
@@ -480,7 +550,7 @@ class _HomeState extends State<Home> {
             child: Text('服务器  $savedHost',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 12, color: muted)))
+                style: TextStyle(fontSize: 12, color: muted)))
     ]));
   }
 }

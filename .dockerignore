@@ -13,6 +13,8 @@
 !server/src/*.rs
 !client/core/Cargo.toml
 !client/core/src/*.rs
+!client/core/build.rs
+!client/core/src/desktop.cpp
 !client/lib/*.dart
 !client/windows/CMakeLists.txt
 !client/windows/flutter/CMakeLists.txt

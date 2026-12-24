@@ -70,6 +70,7 @@ class Win32Window {
 
   // Called when Destroy is called.
   virtual void OnDestroy();
+  void SetThemeMode(const std::string& mode);
 
  private:
   friend class WindowClassRegistrar;
@@ -87,8 +88,8 @@ class Win32Window {
   // Retrieves a class instance pointer for |window|
   static Win32Window* GetThisFromHandle(HWND const window) noexcept;
 
-  // Update the window frame's theme to match the system theme.
-  static void UpdateTheme(HWND const window);
+  void UpdateTheme(HWND window);
+  std::string theme_mode_ = "system";
 
   bool quit_on_close_ = false;
 

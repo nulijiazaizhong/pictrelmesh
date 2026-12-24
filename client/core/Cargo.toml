@@ -1,6 +1,6 @@
 [package]
 name = "pictrelmesh-core"
-version.workspace = true
+version = "0.3.2"
 edition.workspace = true
 license.workspace = true
 
@@ -14,5 +14,8 @@ tokio.workspace = true
 sodiumoxide.workspace = true
 base64.workspace = true
 futures-util.workspace = true
-winapi = { version = "0.3", features = ["wingdi", "winuser", "processthreadsapi", "wtsapi32"] }
+winapi = { version = "0.3", features = ["wingdi", "winuser", "timeapi", "processthreadsapi", "wtsapi32"] }
 openh264 = "0.9"
+
+[build-dependencies]
+cc = "1"

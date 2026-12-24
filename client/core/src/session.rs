@@ -199,42 +199,40 @@ pub async fn run(app: &App, server: &str, key: &str, id: &str) -> Result<()> {
     .map_err(|_| anyhow::anyhow!("会话密钥协商失败"))?;
     drop(control);
     app.show("connecting");
-    let mut direct_wire = None;
-    if !answer.force_relay {
-        let attempt = async {
-            let mut w = direct(host, &answer, local, listener).await?;
-            video::verify(&mut w, &keys, &answer.session).await?;
-            Ok::<_, anyhow::Error>(w)
-        };
-        if let Ok(Ok(w)) = timeout(Duration::from_secs(2), attempt).await {
-            direct_wire = Some(w);
-        }
-    }
-    let (mut w, mode) = if let Some(w) = direct_wire {
-        (w, "direct")
-    } else {
-        let mut w = timeout(Duration::from_secs(13), ep.relay(&answer.session))
-            .await
-            .context("中转连接超时")??;
-        timeout(WAIT, video::verify(&mut w, &keys, &answer.session))
-            .await
-            .context("会话验证超时")??;
-        (w, "relay")
+    let connect_direct = async {
+        ensure!(!answer.force_relay, "服务端要求中转");
+        let mut w = direct(host, &answer, local, listener).await?;
+        video::verify(&mut w, &keys, &answer.session, 0).await?;
+        Ok::<_, anyhow::Error>(w)
     };
-    w.codec_mut().set_max_packet_length(4 * 1024 * 1024);
-    if host {
-        app.show(&format!("sharing {mode}"));
-        video::capture(w, keys.1).await
+    let connect_relay = async {
+        let mut w = ep.relay(&answer.session).await?;
+        video::verify(&mut w, &keys, &answer.session, 1).await?;
+        Ok::<_, anyhow::Error>(w)
+    };
+    // The server issues a single short-lived pairing ticket per approval.
+    let (direct_result, relay_result) = tokio::join!(
+        timeout(Duration::from_secs(3), connect_direct),
+        timeout(WAIT, connect_relay)
+    );
+    let primary = direct_result.ok().and_then(Result::ok);
+    let relay = relay_result.context("中转连接超时").and_then(|r| r);
+    let standby = if primary.is_some() {
+        relay.ok()
     } else {
-        app.show(&format!("viewing {mode}"));
-        video::render(w, keys.0, app).await
+        Some(relay?)
+    };
+    let links = video::Links::new([primary, standby], keys, host);
+    if host {
+        video::capture(links, app).await
+    } else {
+        video::render(links, app).await
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use futures_util::StreamExt;
 
     #[tokio::test]
     #[ignore = "requires the local Docker server and an unlocked Windows desktop"]
@@ -275,9 +273,13 @@ mod tests {
             let other = kx::PublicKey::from_slice(&answer.media_key).unwrap();
             let keys = kx::client_session_keys(&public, &secret, &other).unwrap();
             let mut w = ep.relay(&answer.session).await?;
-            video::verify(&mut w, &keys, &answer.session).await?;
-            w.codec_mut().set_max_packet_length(4 * 1024 * 1024);
-            ensure!(w.next().await.context("missing video")??.len() > 16);
+            video::verify(&mut w, &keys, &answer.session, 1).await?;
+            let watcher = App::default();
+            let links = video::Links::new([None, Some(w)], keys, false);
+            tokio::select! {
+                result=video::render(links,&watcher)=>{result?; bail!("viewer stopped");},
+                _=async {while watcher.frame.lock().unwrap().is_none(){tokio::time::sleep(Duration::from_millis(25)).await;}}=>{}
+            }
             assert_eq!(app.status.lock().unwrap().as_str(), "sharing relay");
             Ok::<_, anyhow::Error>(())
         };

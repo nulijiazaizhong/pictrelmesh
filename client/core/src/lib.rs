@@ -11,12 +11,52 @@ use tokio::sync::{oneshot, Notify};
 #[derive(Default)]
 struct App {
     status: Mutex<String>,
-    frame: Mutex<Option<Vec<u8>>>,
+    frame: Mutex<Option<Arc<Vec<u8>>>>,
+    stats: Mutex<String>,
+    preferences: Mutex<video::Preferences>,
     decision: Mutex<Option<oneshot::Sender<bool>>>,
     stop: Notify,
 }
 
+static FRAME_READY: Mutex<Option<extern "C" fn()>> = Mutex::new(None);
+
+#[no_mangle]
+pub extern "C" fn mesh_set_notifier(callback: Option<extern "C" fn()>) {
+    *FRAME_READY.lock().unwrap() = callback;
+}
+
+#[no_mangle]
+unsafe extern "C" fn mesh_acquire(
+    pixels: *mut *const u8,
+    width: *mut usize,
+    height: *mut usize,
+) -> *const Vec<u8> {
+    let current = INSTANCE.lock().unwrap();
+    let Some(app) = current.as_ref() else {
+        return std::ptr::null();
+    };
+    let Some(frame) = app.frame.lock().unwrap().clone() else {
+        return std::ptr::null();
+    };
+    *width = u32::from_le_bytes(frame[..4].try_into().unwrap()) as usize;
+    *height = u32::from_le_bytes(frame[4..8].try_into().unwrap()) as usize;
+    *pixels = frame.as_ptr().add(8);
+    Arc::into_raw(frame)
+}
+
+#[no_mangle]
+unsafe extern "C" fn mesh_release(frame: *const Vec<u8>) {
+    drop(Arc::from_raw(frame));
+}
+
 impl App {
+    fn publish(&self, frame: Vec<u8>) -> Vec<u8> {
+        let previous = self.frame.lock().unwrap().replace(Arc::new(frame));
+        if let Some(notify) = *FRAME_READY.lock().unwrap() {
+            notify();
+        }
+        previous.and_then(Arc::into_inner).unwrap_or_default()
+    }
     fn show(&self, text: &str) {
         *self.status.lock().unwrap() = text.to_owned();
     }
@@ -38,6 +78,22 @@ static INSTANCE: Mutex<Option<Arc<App>>> = Mutex::new(None);
 pub extern "C" fn mesh_stop() {
     if let Some(app) = INSTANCE.lock().unwrap().take() {
         app.stop.notify_one();
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn mesh_preferences(route: i32, quality: i32, fps: i32) {
+    if !(0..=2).contains(&route) {
+        return;
+    }
+    let Some(preset) = video::Preset::new(quality, fps) else {
+        return;
+    };
+    if let Some(app) = INSTANCE.lock().unwrap().as_ref() {
+        *app.preferences.lock().unwrap() = video::Preferences {
+            route: route as usize,
+            preset,
+        };
     }
 }
 
@@ -94,7 +150,9 @@ unsafe extern "C" fn mesh_poll(output: *mut u8, cap: usize, video: i32) -> usize
         std::ptr::copy_nonoverlapping(data.as_ptr(), output, data.len());
         data.len()
     };
-    if video != 0 {
+    if video == 2 {
+        copy(app.stats.lock().unwrap().as_bytes())
+    } else if video == 1 {
         app.frame
             .lock()
             .unwrap()
