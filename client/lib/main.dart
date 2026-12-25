@@ -302,13 +302,13 @@ class _HomeState extends State<Home> {
   static const rates = [15, 24, 30, 60, 90, 120, 144];
   int shareQuality = 4, shareFps = 144, capacity = 1;
   bool automatic = false, gameMode = false;
-  int gameFps = 90;
+  int gameFps = 60;
   int encodeAdapter = 0, decodeAdapter = 0;
   static const devices = ['自动', '核显', '独显'];
 
   int gameOption(bool enabled, int rate) => !enabled
       ? 0
-      : rate == 60
+      : rate == 30
           ? 2
           : 1;
   String roster = '';
@@ -857,7 +857,7 @@ class _HomeState extends State<Home> {
       context: context,
       builder: (context) => AlertDialog(
               scrollable: true,
-              title: const Text('PictrelMesh  0.10.0'),
+              title: const Text('PictrelMesh  0.10.1'),
               content: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -1294,7 +1294,11 @@ class _HomeState extends State<Home> {
         capacity = limit;
         automatic = auto;
         gameMode = data['gameMode'] == true;
-        gameFps = data['gameFps'] == 60 ? 60 : 90;
+        gameFps = switch (data['gameTier']) {
+          'low' => 30,
+          'high' => 60,
+          _ => data['gameFps'] == 60 ? 30 : 60,
+        };
         int adapter(dynamic value) =>
             value is int && value >= 0 && value < devices.length ? value : 0;
         encodeAdapter = adapter(data['encodeAdapter']);
@@ -1319,7 +1323,7 @@ class _HomeState extends State<Home> {
             'fps': shareFps,
             'capacity': capacity,
             'gameMode': gameMode,
-            'gameFps': gameFps,
+            'gameTier': gameFps == 30 ? 'low' : 'high',
             'encodeAdapter': encodeAdapter,
             'decodeAdapter': decodeAdapter,
             'automatic': automatic
@@ -1427,11 +1431,11 @@ class _HomeState extends State<Home> {
                                       showSelectedIcon: false,
                                       segments: const [
                                         ButtonSegment(
-                                            value: 60,
-                                            label: Text('低帧率 · 60 FPS')),
+                                            value: 30,
+                                            label: Text('低帧率 · 30 FPS')),
                                         ButtonSegment(
-                                            value: 90,
-                                            label: Text('高帧率 · 90 FPS'))
+                                            value: 60,
+                                            label: Text('高帧率 · 60 FPS'))
                                       ],
                                       selected: {rate},
                                       onSelectionChanged: (values) =>

@@ -101,8 +101,8 @@ impl ShareProfile {
     pub fn new(limit: Preset, mode: i32) -> Option<Self> {
         let limit = match mode {
             0 => limit,
-            1 => Preset::new(2, 90)?,
-            2 => Preset::new(2, 60)?,
+            1 => Preset::new(2, 60)?,
+            2 => Preset::new(2, 30)?,
             _ => return None,
         };
         Some(Self {
@@ -144,7 +144,8 @@ impl Preferences {
 
     fn follow_game(&mut self, enabled: bool, fps: u32) {
         self.game = match (enabled, fps) {
-            (true, 60 | 90) => Preset::new(2, fps as i32),
+            (true, 30 | 60) => Preset::new(2, fps as i32),
+            (true, 90) => Preset::new(2, 60),
             _ => None,
         };
     }
@@ -1127,7 +1128,9 @@ mod tests {
             ..Preferences::default()
         };
         assert!(ShareProfile::new(original, 3).is_none());
-        for (mode, fps) in [(1, 90), (2, 60), (1, 90)] {
+        viewer.follow_game(true, 90);
+        assert_eq!(viewer.effective().preset, Preset::new(2, 60).unwrap());
+        for (mode, fps) in [(1, 60), (2, 30), (1, 60)] {
             let profile = ShareProfile::new(original, mode).unwrap();
             viewer.follow_game(profile.game, profile.limit.fps());
             assert_eq!(viewer.effective().preset, Preset::new(2, fps).unwrap());
@@ -1180,7 +1183,7 @@ mod tests {
         for (preset, game) in [
             (Preset::new(1, 60).unwrap(), false),
             (Preset::new(2, 60).unwrap(), true),
-            (Preset::new(2, 90).unwrap(), true),
+            (Preset::new(2, 30).unwrap(), true),
         ] {
             let mut capture = Capture::new(preset, crate::gdi::primary(), game)?;
             for key in [false, true] {
@@ -1207,7 +1210,7 @@ mod tests {
     #[test]
     #[ignore = "requires an NVIDIA desktop with asynchronous NVENC"]
     fn nvenc_overlaps_two_pulls_in_order() -> Result<()> {
-        let preset = Preset::new(2, 90).unwrap();
+        let preset = Preset::new(2, 60).unwrap();
         let mut capture = Capture::new(preset, crate::gdi::primary(), true)?;
         let mut frames = Vec::new();
         for epoch in 1..=2 {

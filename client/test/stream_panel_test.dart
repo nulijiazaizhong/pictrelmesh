@@ -4,7 +4,7 @@ import 'package:pictrelmesh/stream_panel.dart';
 
 void main() {
   testWidgets('游戏锁定时只保留线路选择', (tester) async {
-    for (final rate in [60, 90]) {
+    for (final rate in [30, 60]) {
       final stats = StreamStats.parse(
           '3 0 2 2 7 59.9 7.1 1920 1080 2.9 $rate $rate game')!;
       await tester.pumpWidget(MaterialApp(
