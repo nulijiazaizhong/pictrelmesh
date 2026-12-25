@@ -19,6 +19,10 @@
 !client/core/src/*.rs
 !client/core/build.rs
 !client/core/src/desktop.cpp
+!client/core/src/decode.cpp
+!client/core/src/processor.h
+!client/core/src/adapter.h
+!client/core/src/encode.cpp
 !client/core/src/nvenc.cpp
 !client/core/src/nvEncodeAPI.h
 !client/lib/*.dart

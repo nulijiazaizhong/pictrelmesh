@@ -23,7 +23,12 @@ class StreamStats {
       this.decode,
       this.aspect,
       this.hostFps,
-      this.requestedFps);
+      this.requestedFps,
+      this.game,
+      this.decoder);
+  final bool game;
+  final String decoder;
+  bool get hardware => decoder != 'CPU';
   final int? requestedFps;
   final double? aspect;
   final int? hostFps;
@@ -34,6 +39,14 @@ class StreamStats {
 
   static StreamStats? parse(String record) {
     final fields = record.split(' ');
+    final decoder = const {
+      'igpu': '核显',
+      'dgpu': '独显',
+      'dxva': 'DXVA',
+      'cpu': 'CPU'
+    }[fields.last];
+    if (decoder != null) fields.removeLast();
+    final game = fields.length == 13 && fields.removeLast() == 'game';
     final requested =
         fields.length == 12 ? int.tryParse(fields.removeLast()) : null;
     if (fields.length != 10 && fields.length != 11) return null;
@@ -56,7 +69,9 @@ class StreamStats {
         ready ? fields[9] : '—',
         ready ? nums[7] / nums[8] : null,
         _rates.contains(limit) ? limit : null,
-        _rates.contains(requested) ? requested : null);
+        _rates.contains(requested) ? requested : null,
+        game,
+        decoder ?? 'CPU');
   }
 
   bool has(int path) => (available & (1 << path)) != 0;
@@ -294,21 +309,29 @@ class _StreamPanelState extends State<StreamPanel> {
                                         const SizedBox(height: 7),
                                         metric('分辨率', data.resolution),
                                         metric('码率', '${data.bitrate} Mbps'),
-                                        metric('解码', '${data.decode} ms'),
+                                        metric('解码',
+                                            '${data.decoder} · ${data.decode} ms'),
                                         metric('帧率', '${data.fps} FPS'),
-                                        if (data.hostFps != null &&
-                                            data.hostFps! < widget.targetFps)
-                                          metric(
-                                              '分享端上限', '${data.hostFps} FPS'),
-                                        frameRateMenu(),
+                                        if (data.game)
+                                          metric('游戏锁定',
+                                              '1080p · ${data.requestedFps} FPS')
+                                        else ...[
+                                          if (data.hostFps != null &&
+                                              data.hostFps! < widget.targetFps)
+                                            metric(
+                                                '分享端上限', '${data.hostFps} FPS'),
+                                          frameRateMenu(),
+                                        ],
                                         const Divider(height: 1),
                                         Row(children: [
                                           selector(true),
-                                          Container(
-                                              width: 1,
-                                              height: 14,
-                                              color: colors.outlineVariant),
-                                          selector(false)
+                                          if (!data.game) ...[
+                                            Container(
+                                                width: 1,
+                                                height: 14,
+                                                color: colors.outlineVariant),
+                                            selector(false),
+                                          ]
                                         ]),
                                       ]
                                     ]))))))),

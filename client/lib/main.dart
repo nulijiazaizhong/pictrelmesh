@@ -302,11 +302,20 @@ class _HomeState extends State<Home> {
   static const rates = [15, 24, 30, 60, 90, 120, 144];
   int shareQuality = 4, shareFps = 144, capacity = 1;
   bool automatic = false, gameMode = false;
+  int gameFps = 90;
+  int encodeAdapter = 0, decodeAdapter = 0;
+  static const devices = ['自动', '核显', '独显'];
+
+  int gameOption(bool enabled, int rate) => !enabled
+      ? 0
+      : rate == 60
+          ? 2
+          : 1;
   String roster = '';
   List<List<String>> get people => const LineSplitter()
       .convert(roster)
       .map((line) => line.split(' '))
-      .where((row) => row.length == 10)
+      .where((row) => row.length == 13)
       .toList();
   String layout = '';
   List<ShareScreen> screens = [];
@@ -706,10 +715,11 @@ class _HomeState extends State<Home> {
     nodeState = '';
     canSwitch = false;
     engine.start(server.host, server.key, watching ? id.text : '');
+    engine.adapters(encodeAdapter, decodeAdapter);
     if (!watching) {
       if (!applyScreen(screen!)) return;
       engine.shareSettings(shareQuality, shareFps, capacity, automatic ? 1 : 0,
-          gameMode ? 1 : 0);
+          gameOption(gameMode, gameFps));
     }
     for (final (i, node) in profiles.indexed) {
       engine.addNode(i, node.host, node.key, i == selectedProfile);
@@ -796,7 +806,9 @@ class _HomeState extends State<Home> {
         }
         if (phase == 'viewing') paused = remotePaused;
         final stats = StreamStats.parse(metrics);
-        if (stats?.requestedFps != null) targetFps = stats!.requestedFps!;
+        if (stats != null && !stats.game) {
+          targetFps = stats.requestedFps ?? targetFps;
+        }
         final nextAspect = paused ? null : stats?.aspect;
         if (nextAspect != null) {
           if (aspect != null && (aspect! - nextAspect).abs() > 0.01) {
@@ -845,7 +857,7 @@ class _HomeState extends State<Home> {
       context: context,
       builder: (context) => AlertDialog(
               scrollable: true,
-              title: const Text('PictrelMesh  0.9.0'),
+              title: const Text('PictrelMesh  0.10.0'),
               content: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -1282,6 +1294,11 @@ class _HomeState extends State<Home> {
         capacity = limit;
         automatic = auto;
         gameMode = data['gameMode'] == true;
+        gameFps = data['gameFps'] == 60 ? 60 : 90;
+        int adapter(dynamic value) =>
+            value is int && value >= 0 && value < devices.length ? value : 0;
+        encodeAdapter = adapter(data['encodeAdapter']);
+        decodeAdapter = adapter(data['decodeAdapter']);
       } else {
         throw const FormatException();
       }
@@ -1302,6 +1319,9 @@ class _HomeState extends State<Home> {
             'fps': shareFps,
             'capacity': capacity,
             'gameMode': gameMode,
+            'gameFps': gameFps,
+            'encodeAdapter': encodeAdapter,
+            'decodeAdapter': decodeAdapter,
             'automatic': automatic
           }),
           flush: true);
@@ -1313,10 +1333,49 @@ class _HomeState extends State<Home> {
 
   String get policy {
     final video = gameMode
-        ? '游戏模式 · 1080p · 90 FPS'
+        ? '游戏模式 · 1080p · $gameFps FPS'
         : '${sizes[shareQuality]} · $shareFps FPS';
     return '$video · 最多 $capacity 人 · ${automatic ? '自动同意新请求' : '逐人批准'}';
   }
+
+  Widget adapterMenu() => PopupMenuButton<int>(
+        tooltip: '编解码显卡',
+        icon: const Icon(Icons.memory_outlined),
+        onSelected: (value) {
+          setState(() {
+            if (value < 3) {
+              encodeAdapter = value;
+            } else {
+              decodeAdapter = value - 3;
+            }
+          });
+          if (state == 'sharing' ||
+              state == 'viewing' ||
+              state == 'connecting') {
+            engine.adapters(encodeAdapter, decodeAdapter);
+          }
+          saveShareSettings();
+        },
+        itemBuilder: (_) => [
+          for (final encoding in [true, false]) ...[
+            if (!encoding) const PopupMenuDivider(),
+            PopupMenuItem<int>(
+                enabled: false,
+                height: 32,
+                child: Text(encoding ? '分享端编码' : '观看端解码')),
+            for (final (index, name) in devices.indexed)
+              CheckedPopupMenuItem<int>(
+                  value: (encoding ? 0 : 3) + index,
+                  height: 38,
+                  checked: (encoding ? encodeAdapter : decodeAdapter) == index,
+                  child: Text(name)),
+          ],
+          const PopupMenuDivider(),
+          const PopupMenuItem<int>(
+              enabled: false,
+              child: Text('所选显卡不可用时使用 CPU', style: TextStyle(fontSize: 12))),
+        ],
+      );
 
   Widget sharingButton() => TextButton.icon(
       onPressed: sharingSettings,
@@ -1326,7 +1385,7 @@ class _HomeState extends State<Home> {
   Future<void> sharingSettings() async {
     final session = generation;
     var q = shareQuality, fps = shareFps, limit = capacity, auto = automatic;
-    var game = gameMode;
+    var game = gameMode, rate = gameFps;
     String warning = '';
     await showDialog<void>(
         context: context,
@@ -1358,14 +1417,30 @@ class _HomeState extends State<Home> {
                             SwitchListTile(
                                 contentPadding: EdgeInsets.zero,
                                 title: const Text('游戏模式'),
-                                subtitle:
-                                    const Text('1080p · 90 FPS · 优先低负载硬编码'),
+                                subtitle: const Text('锁定 1080p，优先使用低负载硬编码'),
                                 value: game,
                                 onChanged: (v) => refresh(() => game = v)),
-                            if (game)
-                              Text('建议分享单个屏幕。新版 Windows 观看端默认跟随，网页需手选 90 FPS。',
-                                  style: TextStyle(fontSize: 13, color: muted))
-                            else ...[
+                            if (game) ...[
+                              SizedBox(
+                                  width: double.infinity,
+                                  child: SegmentedButton<int>(
+                                      showSelectedIcon: false,
+                                      segments: const [
+                                        ButtonSegment(
+                                            value: 60,
+                                            label: Text('低帧率 · 60 FPS')),
+                                        ButtonSegment(
+                                            value: 90,
+                                            label: Text('高帧率 · 90 FPS'))
+                                      ],
+                                      selected: {rate},
+                                      onSelectionChanged: (values) =>
+                                          refresh(() => rate = values.single))),
+                              const SizedBox(height: 8),
+                              Text(
+                                  '建议分享单个屏幕。新版 Windows 观看端将同步锁定，网页请手选 1080p、$rate FPS。',
+                                  style: TextStyle(fontSize: 13, color: muted)),
+                            ] else ...[
                               choice('画质上限', q, sizes.asMap(), (v) => q = v),
                               choice(
                                   '帧率上限',
@@ -1404,7 +1479,7 @@ class _HomeState extends State<Home> {
                           if (session == generation && mounted) {
                             if (state == 'sharing' &&
                                 engine.shareSettings(q, fps, limit,
-                                        auto ? 1 : 0, game ? 1 : 0) !=
+                                        auto ? 1 : 0, gameOption(game, rate)) !=
                                     1) {
                               refresh(
                                   () => warning = '请先处理待审批请求或断开多余连接，再降低人数上限。');
@@ -1416,6 +1491,7 @@ class _HomeState extends State<Home> {
                               capacity = limit;
                               automatic = auto;
                               gameMode = game;
+                              gameFps = rate;
                             });
                             saveShareSettings();
                           }
@@ -1437,11 +1513,18 @@ class _HomeState extends State<Home> {
       fps,
       rtt,
       codec,
-      source
+      source,
+      captureMs,
+      scaleMs,
+      encodeMs
     ] = row;
     final encoder = switch (codec) {
-      'gpu' => 'NVENC · GPU 缩放',
-      'nvenc' => 'NVENC 硬编码',
+      'igpu' => '核显 · H.264 硬编码',
+      'dgpu' => '独显 · H.264 硬编码',
+      'nv12' => '独显 · NVENC · 异步 NV12',
+      'async' => '独显 · NVENC · 异步 GPU 缩放',
+      'gpu' => '独显 · NVENC · GPU 缩放',
+      'nvenc' => '独显 · NVENC 硬编码',
       'cpu' => 'OpenH264 软编码',
       _ => '准备编码',
     };
@@ -1485,6 +1568,14 @@ class _HomeState extends State<Home> {
                   fontSize: 13,
                   color: muted,
                   fontFeatures: const [ui.FontFeature.tabularFigures()])),
+          if (!paused && const {'igpu', 'dgpu'}.contains(codec) && width != '0')
+            Text('采集 $captureMs ms · 转换与编码 $encodeMs ms',
+                style: TextStyle(fontSize: 12, color: muted)),
+          if (!paused &&
+              const {'gpu', 'async', 'nv12'}.contains(codec) &&
+              width != '0')
+            Text('采集 $captureMs ms · 缩放提交 $scaleMs ms · 编码含排队 $encodeMs ms',
+                style: TextStyle(fontSize: 12, color: muted)),
           const SizedBox(height: 10),
         ]);
   }
@@ -1661,6 +1752,7 @@ class _HomeState extends State<Home> {
     final width = MediaQuery.sizeOf(context).width;
     final small = width < 500;
     final tools = Row(mainAxisSize: MainAxisSize.min, children: [
+      adapterMenu(),
       widget.appearance,
       if (!paused) ...[
         IconButton(
@@ -1722,9 +1814,9 @@ class _HomeState extends State<Home> {
                       alignment: Alignment.centerLeft,
                       child:
                           serverSelector(profiles[sessionNode], live: true))),
-              if (width >= 410) tools,
+              if (width >= 520) tools,
             ]),
-            if (width < 410) FittedBox(fit: BoxFit.scaleDown, child: tools)
+            if (width < 520) FittedBox(fit: BoxFit.scaleDown, child: tools)
           ]),
         ));
   }
@@ -1750,6 +1842,7 @@ class _HomeState extends State<Home> {
                 onPressed: about,
                 tooltip: '关于与源码',
                 icon: const Icon(Icons.info_outline)),
+            if (state == 'home' || state == 'sharing') adapterMenu(),
             widget.appearance,
             if (state == 'home')
               IconButton(

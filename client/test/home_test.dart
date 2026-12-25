@@ -150,6 +150,37 @@ void main() {
     expect(find.text('720p · 24 FPS · 最多 3 人 · 逐人批准'), findsOneWidget);
   });
 
+  testWidgets('分享编码与观看解码可独立选择并保存', (tester) async {
+    File.fromUri(directory.uri.resolve('server.json'))
+        .writeAsStringSync('{"host":"localhost","key":"test"}');
+    await tester.pumpWidget(PictrelMesh(directory));
+    await tester.pumpAndSettle();
+    for (final item in [1, 5]) {
+      await tester.tap(find.byTooltip('编解码显卡'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(CheckedPopupMenuItem<int>).at(item));
+      await tester.pumpAndSettle();
+    }
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpWidget(PictrelMesh(directory));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('编解码显卡'));
+    await tester.pumpAndSettle();
+    final entries = tester.widgetList<CheckedPopupMenuItem<int>>(
+        find.byType(CheckedPopupMenuItem<int>));
+    expect(entries.where((e) => e.checked).map((e) => e.value), [1, 5]);
+  });
+
+  testWidgets('旧版游戏配置迁移至 90 FPS', (tester) async {
+    File.fromUri(directory.uri.resolve('server.json'))
+        .writeAsStringSync('{"host":"localhost","key":"test"}');
+    File.fromUri(directory.uri.resolve('share.json')).writeAsStringSync(
+        '{"quality":1,"fps":24,"capacity":2,"automatic":false,"gameMode":true}');
+    await tester.pumpWidget(PictrelMesh(directory));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('游戏模式 · 1080p · 90 FPS'), findsOneWidget);
+  });
+
   testWidgets('游戏模式记住开关，退出后恢复原有上限和审批设置', (tester) async {
     File.fromUri(directory.uri.resolve('server.json'))
         .writeAsStringSync('{"host":"localhost","key":"test"}');
@@ -161,12 +192,17 @@ void main() {
       await tester.pumpAndSettle();
       expect(
           find.textContaining(
-              enable ? '720p · 24 FPS' : '游戏模式 · 1080p · 90 FPS'),
+              enable ? '720p · 24 FPS' : '游戏模式 · 1080p · 60 FPS'),
           findsOneWidget);
       await tester.tap(find.text('分享设置'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('游戏模式'));
       await tester.pumpAndSettle();
+      if (enable) {
+        expect(find.text('高帧率 · 90 FPS'), findsOneWidget);
+        await tester.tap(find.text('低帧率 · 60 FPS'));
+        await tester.pumpAndSettle();
+      }
       expect(find.text('帧率上限'), enable ? findsNothing : findsOneWidget);
       await tester.tap(find.text('应用'));
       await tester.pumpAndSettle();

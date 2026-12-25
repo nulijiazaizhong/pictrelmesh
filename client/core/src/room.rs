@@ -53,6 +53,7 @@ struct Viewer {
     joined: Option<Instant>,
     route: &'static str,
     encoder: &'static str,
+    stages: [f32; 3],
     sample: Option<(Instant, [u16; 4])>,
     sent: Option<Sent>,
 }
@@ -72,7 +73,7 @@ impl Default for Room {
             serial: 0,
             limit: 1,
             automatic: false,
-            profile: ShareProfile::new(Preset::new(4, 144).unwrap(), false),
+            profile: ShareProfile::new(Preset::new(4, 144).unwrap(), 0).unwrap(),
         }
     }
 }
@@ -98,6 +99,7 @@ impl Room {
                 joined: None,
                 route: "-",
                 encoder: "-",
+                stages: [0.0; 3],
                 sample: None,
                 sent: None,
             },
@@ -136,9 +138,15 @@ impl Room {
             v.route = route;
         }
     }
-    pub fn sent(&mut self, id: u32, name: &'static str, size: (usize, usize)) {
+    pub fn sent(&mut self, id: u32, name: &'static str, size: (usize, usize), stages: [f32; 3]) {
         if let Some(v) = self.viewers.get_mut(&id) {
             v.encoder = name;
+            if v.sent
+                .as_ref()
+                .is_none_or(|s| s.size != size || s.start.elapsed().as_secs() >= 1)
+            {
+                v.stages = stages;
+            }
             let now = Instant::now();
             match &mut v.sent {
                 Some(sent) => sent.record(size, now),
@@ -176,8 +184,8 @@ impl Room {
             };
             writeln!(
                 out,
-                "{id} {state} {} {seconds} {width} {height} {fps} {rtt} {} {source}",
-                v.address, v.encoder
+                "{id} {state} {} {seconds} {width} {height} {fps} {rtt} {} {source} {:.1} {:.1} {:.1}",
+                v.address, v.encoder, v.stages[0], v.stages[1], v.stages[2]
             )
             .unwrap();
         }
@@ -198,7 +206,9 @@ pub extern "C" fn mesh_share_options(
     automatic: i32,
     game: i32,
 ) -> i32 {
-    let Some(preset) = Preset::new(quality, fps) else {
+    let Some(mut profile) =
+        Preset::new(quality, fps).and_then(|preset| ShareProfile::new(preset, game))
+    else {
         return 0;
     };
     let instance = INSTANCE.lock().unwrap();
@@ -211,7 +221,8 @@ pub extern "C" fn mesh_share_options(
     }
     room.limit = limit as usize;
     room.automatic = automatic == 1;
-    room.profile = ShareProfile::new(preset, game == 1);
+    profile.adapter = room.profile.adapter;
+    room.profile = profile;
     1
 }
 
@@ -243,13 +254,15 @@ mod tests {
         room.act(a, 1);
         assert!(first.try_recv().unwrap());
         room.connected(b, "relay");
-        room.sent(b, "gpu", (1280, 720));
-        assert!(room.snapshot().contains("1280 720 65535 65535 gpu sent"));
+        room.sent(b, "gpu", (1280, 720), [1.0, 0.1, 2.0]);
+        assert!(room
+            .snapshot()
+            .contains("1280 720 65535 65535 gpu sent 1.0 0.1 2.0"));
         room.report(b, [1280, 720, 24, 31]);
         assert!(room.snapshot().contains("1280 720 24 31 gpu view"));
         room.viewers.get_mut(&b).unwrap().sample.as_mut().unwrap().0 -=
             std::time::Duration::from_secs(5);
-        room.sent(b, "cpu", (960, 540));
+        room.sent(b, "cpu", (960, 540), [0.0; 3]);
         assert!(room.snapshot().contains("960 540 65535 65535 cpu sent"));
         room.act(a, 2);
         stopped.try_recv().unwrap();

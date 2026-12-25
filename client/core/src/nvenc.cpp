@@ -4,16 +4,21 @@
 #include <wrl/client.h>
 #include <cstdint>
 #include <memory>
+#include <chrono>
 #include "nvEncodeAPI.h"
+#include "processor.h"
 
 using Microsoft::WRL::ComPtr;
 struct Desktop;
 ID3D11Device* desktop_device(Desktop* desktop, unsigned& width, unsigned& height);
-bool desktop_copy(Desktop* desktop, ID3D11Texture2D* texture, bool& ready);
-bool desktop_acquire(Desktop* desktop, bool ready, ComPtr<ID3D11Texture2D>& frame);
-void desktop_release(Desktop* desktop);
+bool desktop_copy(Desktop* desktop, ID3D11Texture2D* texture, bool& ready, bool& changed, unsigned wait);
 
 namespace {
+using Clock = std::chrono::steady_clock;
+float elapsed(Clock::time_point start) {
+  return std::chrono::duration<float, std::milli>(Clock::now() - start).count();
+}
+
 const char shader[] = R"(
 Texture2D screen : register(t0);
 Texture2D pointerMasks : register(t1);
@@ -47,7 +52,20 @@ D3D11_TEXTURE2D_DESC texture_desc(unsigned w, unsigned h, UINT bind) {
 struct Compositor {
   ComPtr<ID3D11Texture2D> source, masks;
   ComPtr<ID3D11ShaderResourceView> screenView, maskView;
-  ComPtr<ID3D11RenderTargetView> target;
+  unsigned sourceWidth = 0, sourceHeight = 0;
+  std::unique_ptr<VideoProcessor> converter;
+  ComPtr<ID3D11Texture2D> overlay;
+  ComPtr<ID3D11RenderTargetView> overlayView;
+
+  bool enableNv12(ID3D11Device* gpu, ID3D11DeviceContext* ctx, unsigned w, unsigned h, unsigned fps) {
+    auto desc = texture_desc(w, h, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+    auto vp = std::make_unique<VideoProcessor>();
+    if (!vp->open(gpu, ctx, sourceWidth, sourceHeight, w, h, fps, false) ||
+        FAILED(gpu->CreateTexture2D(&desc, nullptr, &overlay)) ||
+        FAILED(gpu->CreateRenderTargetView(overlay.Get(), nullptr, &overlayView))) return false;
+    converter = std::move(vp);
+    return true;
+  }
   ComPtr<ID3D11VertexShader> vertex;
   ComPtr<ID3D11PixelShader> pixel;
   ComPtr<ID3D11SamplerState> sampler;
@@ -55,16 +73,21 @@ struct Compositor {
   HDC dc = nullptr;
   HBITMAP bitmap = nullptr;
   void* pixels = nullptr;
-  bool ready = false, canSample = true;
-  ComPtr<ID3D11Texture2D> gameTarget;
+  bool ready = false;
+  unsigned waitBudget = 0;
+  HCURSOR previousCursor = nullptr;
+  int previousX = 0, previousY = 0;
+  ULONGLONG lastDraw = 0;
 
   ~Compositor() {
     if (dc) DeleteDC(dc);
     if (bitmap) DeleteObject(bitmap);
   }
 
-  bool open(ID3D11Device* device, ID3D11Texture2D* output, unsigned w, unsigned h) {
-    auto desc = texture_desc(w, h, D3D11_BIND_SHADER_RESOURCE);
+  bool open(ID3D11Device* device, unsigned w, unsigned h) {
+    sourceWidth = w;
+    sourceHeight = h;
+    auto desc = texture_desc(w, h, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET);
     auto mask = texture_desc(128, 64, D3D11_BIND_SHADER_RESOURCE);
     D3D11_SAMPLER_DESC filter{};
     filter.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
@@ -82,7 +105,6 @@ struct Compositor {
         FAILED(device->CreateTexture2D(&mask, nullptr, &masks)) ||
         FAILED(device->CreateShaderResourceView(source.Get(), nullptr, &screenView)) ||
         FAILED(device->CreateShaderResourceView(masks.Get(), nullptr, &maskView)) ||
-        FAILED(device->CreateRenderTargetView(output, nullptr, &target)) ||
         FAILED(device->CreateBuffer(&params, nullptr, &constants)) ||
         FAILED(device->CreateSamplerState(&filter, &sampler))) return false;
     BITMAPINFO info{};
@@ -96,27 +118,30 @@ struct Compositor {
     return dc && bitmap && pixels && SelectObject(dc, bitmap);
   }
 
-  bool draw(ID3D11DeviceContext* ctx, Desktop* desktop, unsigned w, unsigned h, HCURSOR cursor, int x, int y) {
-    ComPtr<ID3D11ShaderResourceView> liveView;
-    if (gameTarget) {
-      ComPtr<ID3D11Texture2D> frame;
-      if (!desktop_acquire(desktop, ready, frame)) return false;
-      if (!frame) return true;
-      ready = true;
-      D3D11_TEXTURE2D_DESC desc{};
-      frame->GetDesc(&desc);
-      if (!cursor && w == desc.Width && h == desc.Height) {
-        ctx->CopyResource(gameTarget.Get(), frame.Get());
-        desktop_release(desktop);
-        return true;
-      }
-      if (canSample && (desc.BindFlags & D3D11_BIND_SHADER_RESOURCE)) {
-        ComPtr<ID3D11Device> device;
-        ctx->GetDevice(&device);
-        canSample = SUCCEEDED(device->CreateShaderResourceView(frame.Get(), nullptr, &liveView));
-      }
-      if (!liveView) ctx->CopyResource(source.Get(), frame.Get());
-    } else if (!desktop_copy(desktop, source.Get(), ready)) return false;
+  bool draw(ID3D11DeviceContext* ctx, Desktop* desktop, unsigned w, unsigned h, HCURSOR cursor, int x, int y,
+            bool key, bool& skip, ID3D11Texture2D* input, ID3D11RenderTargetView* target, float& captureMs) {
+    const auto start = Clock::now();
+    bool changed = false;
+    const bool moved = cursor != previousCursor || (cursor && (x != previousX || y != previousY));
+    if (!desktop_copy(desktop, source.Get(), ready, changed, moved || key ? 0 : waitBudget)) return false;
+    captureMs = elapsed(start);
+    const auto now = GetTickCount64();
+    // Periodic refresh also covers animated cursors and browser decoder watchdogs.
+    if (waitBudget && !changed && !moved && !key && now - lastDraw < 500) {
+      skip = true;
+      return true;
+    }
+    lastDraw = now;
+    previousCursor = cursor;
+    previousX = x;
+    previousY = y;
+    if (converter) {
+      if (!cursor) return converter->convert(source.Get(), 0, sourceWidth, sourceHeight, input);
+      target = overlayView.Get();
+    } else if (!cursor && w == sourceWidth && h == sourceHeight) {
+      ctx->CopyResource(input, source.Get());
+      return true;
+    }
     struct { int x, y; float dx, dy; } position{-64, -64, 1.f / w, 1.f / h};
     // Rendering on black and white preserves both alpha and monochrome cursors.
     if (cursor && PatBlt(dc, 0, 0, 64, 64, BLACKNESS) && PatBlt(dc, 64, 0, 64, 64, WHITENESS) &&
@@ -134,13 +159,12 @@ struct Compositor {
     ctx->PSSetShader(pixel.Get(), nullptr, 0);
     ctx->PSSetSamplers(0, 1, sampler.GetAddressOf());
     ctx->PSSetConstantBuffers(0, 1, constants.GetAddressOf());
-    ID3D11ShaderResourceView* views[] = {liveView ? liveView.Get() : screenView.Get(), maskView.Get()};
+    ID3D11ShaderResourceView* views[] = {screenView.Get(), maskView.Get()};
     ctx->PSSetShaderResources(0, 2, views);
-    ctx->OMSetRenderTargets(1, target.GetAddressOf(), nullptr);
+    ctx->OMSetRenderTargets(1, &target, nullptr);
     ctx->Draw(3, 0);
     ctx->ClearState();
-    if (gameTarget) desktop_release(desktop);
-    return true;
+    return !converter || converter->convert(overlay.Get(), 0, w, h, input);
   }
 };
 
@@ -148,19 +172,39 @@ struct NvEncoder {
   HMODULE library = nullptr;
   NV_ENCODE_API_FUNCTION_LIST api{};
   void* session = nullptr;
-  NV_ENC_REGISTERED_PTR registration = nullptr;
-  NV_ENC_OUTPUT_PTR bitstream = nullptr;
-  unsigned width, height, frame = 0;
+  struct Slot {
+    ComPtr<ID3D11Texture2D> input;
+    ComPtr<ID3D11RenderTargetView> target;
+    ComPtr<ID3D11Query> ready;
+    bool key = false;
+    NV_ENC_REGISTERED_PTR registration = nullptr;
+    NV_ENC_INPUT_PTR mapped = nullptr;
+    NV_ENC_OUTPUT_PTR bitstream = nullptr;
+    HANDLE done = nullptr;
+    Clock::time_point submitted;
+    float captureMs = 0, drawMs = 0;
+  } slots[4];
+  unsigned width, height, frame = 0, head = 0, pending = 0, capacity = 1;
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> context;
-  ComPtr<ID3D11Texture2D> input;
   std::unique_ptr<Compositor> compositor;
 
   ~NvEncoder() {
     if (session) {
-      if (registration) api.nvEncUnregisterResource(session, registration);
-      if (bitstream) api.nvEncDestroyBitstreamBuffer(session, bitstream);
+      for (auto& slot : slots) {
+        if (slot.mapped && slot.done) WaitForSingleObject(slot.done, 1000);
+        if (slot.mapped) api.nvEncUnmapInputResource(session, slot.mapped);
+        if (slot.done) {
+          NV_ENC_EVENT_PARAMS params{};
+          params.version = NV_ENC_EVENT_PARAMS_VER;
+          params.completionEvent = slot.done;
+          api.nvEncUnregisterAsyncEvent(session, &params);
+        }
+        if (slot.registration) api.nvEncUnregisterResource(session, slot.registration);
+        if (slot.bitstream) api.nvEncDestroyBitstreamBuffer(session, slot.bitstream);
+      }
       api.nvEncDestroyEncoder(session);
+      for (auto& slot : slots) if (slot.done) CloseHandle(slot.done);
     }
     if (library) FreeLibrary(library);
   }
@@ -178,7 +222,7 @@ struct NvEncoder {
     }
   }
 
-  bool open(Desktop* desktop, unsigned w, unsigned h, unsigned fps, unsigned bitrate, bool game) {
+  bool open(Desktop* desktop, unsigned w, unsigned h, unsigned fps, unsigned bitrate, bool game, bool async) {
     library = LoadLibraryExW(L"nvEncodeAPI64.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!library) return false;
     auto create = reinterpret_cast<decltype(&NvEncodeAPICreateInstance)>(
@@ -190,6 +234,10 @@ struct NvEncoder {
     const bool local = device != nullptr;
     if (!local && !find_device()) return false;
     device->GetImmediateContext(&context);
+    if (game) {
+      ComPtr<IDXGIDevice> dxgi;
+      if (SUCCEEDED(device.As(&dxgi))) dxgi->SetGPUThreadPriority(7);
+    }
     NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS open{};
     open.version = NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER;
     open.apiVersion = NVENCAPI_VERSION;
@@ -213,6 +261,10 @@ struct NvEncoder {
     init.frameRateNum = timebase;
     init.frameRateDen = 1;
     init.enablePTD = 1;
+    if (async && local) {
+      init.enableEncodeAsync = 1;
+      capacity = 4;
+    }
     NV_ENC_PRESET_CONFIG preset{};
     preset.version = NV_ENC_PRESET_CONFIG_VER;
     preset.presetCfg.version = NV_ENC_CONFIG_VER;
@@ -240,33 +292,60 @@ struct NvEncoder {
     init.encodeConfig = &config;
     if (api.nvEncInitializeEncoder(session, &init) != NV_ENC_SUCCESS) return false;
 
-    auto desc = texture_desc(w, h, D3D11_BIND_RENDER_TARGET);
-    if (FAILED(device->CreateTexture2D(&desc, nullptr, &input))) return false;
     if (local) {
       compositor = std::make_unique<Compositor>();
-      if (!compositor->open(device.Get(), input.Get(), sw, sh)) compositor.reset();
-      else if (game) compositor->gameTarget = input;
+      if (!compositor->open(device.Get(), sw, sh)) compositor.reset();
+      else if (game) compositor->waitBudget = (1000 / fps) - 2;
     }
-    NV_ENC_REGISTER_RESOURCE resource{};
-    resource.version = NV_ENC_REGISTER_RESOURCE_VER;
-    resource.resourceType = NV_ENC_INPUT_RESOURCE_TYPE_DIRECTX;
-    resource.resourceToRegister = input.Get();
-    resource.width = w;
-    resource.height = h;
-    resource.bufferFormat = NV_ENC_BUFFER_FORMAT_ARGB;
-    if (api.nvEncRegisterResource(session, &resource) != NV_ENC_SUCCESS) return false;
-    registration = resource.registeredResource;
-    NV_ENC_CREATE_BITSTREAM_BUFFER buffer{};
-    buffer.version = NV_ENC_CREATE_BITSTREAM_BUFFER_VER;
-    if (api.nvEncCreateBitstreamBuffer(session, &buffer) != NV_ENC_SUCCESS) return false;
-    bitstream = buffer.bitstreamBuffer;
+    auto desc = texture_desc(w, h, D3D11_BIND_RENDER_TARGET);
+    const bool nv12 = async && compositor && !GetEnvironmentVariableW(L"MESH_DISABLE_NV12", nullptr, 0) &&
+        compositor->enableNv12(device.Get(), context.Get(), w, h, fps);
+    if (nv12) {
+      desc.Format = DXGI_FORMAT_NV12;
+      ComPtr<ID3D11Texture2D> probe;
+      if (FAILED(device->CreateTexture2D(&desc, nullptr, &probe)) ||
+          !compositor->converter->convert(compositor->source.Get(), 0, sw, sh, probe.Get()) ||
+          !compositor->converter->convert(compositor->overlay.Get(), 0, w, h, probe.Get())) return false;
+    }
+    for (unsigned i = 0; i < capacity; ++i) {
+      auto& slot = slots[i];
+      if (FAILED(device->CreateTexture2D(&desc, nullptr, &slot.input)) ||
+          (!nv12 && FAILED(device->CreateRenderTargetView(slot.input.Get(), nullptr, &slot.target)))) return false;
+      NV_ENC_REGISTER_RESOURCE resource{};
+      resource.version = NV_ENC_REGISTER_RESOURCE_VER;
+      resource.resourceType = NV_ENC_INPUT_RESOURCE_TYPE_DIRECTX;
+      resource.resourceToRegister = slot.input.Get();
+      resource.width = w;
+      resource.height = h;
+      resource.bufferFormat = nv12 ? NV_ENC_BUFFER_FORMAT_NV12 : NV_ENC_BUFFER_FORMAT_ARGB;
+      if (api.nvEncRegisterResource(session, &resource) != NV_ENC_SUCCESS) return false;
+      slot.registration = resource.registeredResource;
+      NV_ENC_CREATE_BITSTREAM_BUFFER buffer{};
+      buffer.version = NV_ENC_CREATE_BITSTREAM_BUFFER_VER;
+      if (api.nvEncCreateBitstreamBuffer(session, &buffer) != NV_ENC_SUCCESS) return false;
+      slot.bitstream = buffer.bitstreamBuffer;
+      if (init.enableEncodeAsync) {
+        D3D11_QUERY_DESC query{D3D11_QUERY_EVENT, 0};
+        if (FAILED(device->CreateQuery(&query, &slot.ready))) return false;
+        NV_ENC_EVENT_PARAMS params{};
+        params.version = NV_ENC_EVENT_PARAMS_VER;
+        params.completionEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!params.completionEvent) return false;
+        if (api.nvEncRegisterAsyncEvent(session, &params) != NV_ENC_SUCCESS) {
+          CloseHandle(params.completionEvent);
+          return false;
+        }
+        slot.done = params.completionEvent;
+      }
+    }
     return true;
   }
 
-  bool encode(bool key, const uint8_t** bytes, unsigned* size) {
+  bool encode(Slot& slot) {
+    if (slot.done) ResetEvent(slot.done);
     NV_ENC_MAP_INPUT_RESOURCE map{};
     map.version = NV_ENC_MAP_INPUT_RESOURCE_VER;
-    map.registeredResource = registration;
+    map.registeredResource = slot.registration;
     if (api.nvEncMapInputResource(session, &map) != NV_ENC_SUCCESS) return false;
     NV_ENC_PIC_PARAMS pic{};
     pic.version = NV_ENC_PIC_PARAMS_VER;
@@ -275,18 +354,15 @@ struct NvEncoder {
     pic.inputHeight = height;
     pic.inputBuffer = map.mappedResource;
     pic.bufferFmt = map.mappedBufferFmt;
-    pic.outputBitstream = bitstream;
+    pic.outputBitstream = slot.bitstream;
+    pic.completionEvent = slot.done;
     pic.inputTimeStamp = frame++;
-    if (key) pic.encodePicFlags = NV_ENC_PIC_FLAG_FORCEIDR | NV_ENC_PIC_FLAG_OUTPUT_SPSPPS;
-    NV_ENC_LOCK_BITSTREAM lock{};
-    lock.version = NV_ENC_LOCK_BITSTREAM_VER;
-    lock.outputBitstream = bitstream;
-    bool success = api.nvEncEncodePicture(session, &pic) == NV_ENC_SUCCESS &&
-                   api.nvEncLockBitstream(session, &lock) == NV_ENC_SUCCESS;
-    api.nvEncUnmapInputResource(session, map.mappedResource);
-    if (!success) return false;
-    *bytes = static_cast<const uint8_t*>(lock.bitstreamBufferPtr);
-    *size = lock.bitstreamSizeInBytes;
+    if (slot.key) pic.encodePicFlags = NV_ENC_PIC_FLAG_FORCEIDR | NV_ENC_PIC_FLAG_OUTPUT_SPSPPS;
+    if (api.nvEncEncodePicture(session, &pic) != NV_ENC_SUCCESS) {
+      api.nvEncUnmapInputResource(session, map.mappedResource);
+      return false;
+    }
+    slot.mapped = map.mappedResource;
     return true;
   }
 };
@@ -296,24 +372,107 @@ extern "C" NvEncoder* nvenc_open(Desktop* desktop, unsigned w, unsigned h, unsig
                                 unsigned bitrate, bool game, bool* direct) noexcept {
   try {
     auto encoder = std::make_unique<NvEncoder>();
-    if (!encoder->open(desktop, w, h, fps, bitrate, game)) return nullptr;
+    if (!encoder->open(desktop, w, h, fps, bitrate, game, game)) {
+      if (!game || encoder->capacity == 1) return nullptr;
+      encoder.reset(new NvEncoder());
+      if (!encoder->open(desktop, w, h, fps, bitrate, game, false)) return nullptr;
+    }
     *direct = encoder->compositor != nullptr;
     return encoder.release();
   } catch (const std::bad_alloc&) { return nullptr; }
 }
 
-extern "C" bool nvenc_frame(NvEncoder* enc, Desktop* desktop, const uint8_t* pixels,
-                            HCURSOR cursor, int x, int y, bool key, const uint8_t** bytes, unsigned* size) {
-  if (enc->compositor) {
-    if (!desktop || !enc->compositor->draw(enc->context.Get(), desktop, enc->width, enc->height, cursor, x, y)) return false;
-  } else {
-    if (!pixels) return false;
-    enc->context->UpdateSubresource(enc->input.Get(), 0, nullptr, pixels, enc->width * 4, 0);
-  }
-  return enc->encode(key, bytes, size);
+extern "C" int nvenc_mode(NvEncoder* enc) {
+  if (enc->capacity == 1) return 0;
+  return enc->compositor && enc->compositor->converter ? 2 : 1;
 }
 
-extern "C" bool nvenc_unlock(NvEncoder* encoder) {
-  return encoder->api.nvEncUnlockBitstream(encoder->session, encoder->bitstream) == NV_ENC_SUCCESS;
+extern "C" int nvenc_submit(NvEncoder* enc, Desktop* desktop, const uint8_t* pixels,
+                             HCURSOR cursor, int x, int y, bool key) {
+  if (enc->pending >= enc->capacity) return -1;
+  auto& slot = enc->slots[(enc->head + enc->pending) % enc->capacity];
+  const auto start = Clock::now();
+  if (enc->compositor) {
+    bool skip = false;
+    if (!desktop || !enc->compositor->draw(enc->context.Get(), desktop, enc->width, enc->height,
+        cursor, x, y, key, skip, slot.input.Get(), slot.target.Get(), slot.captureMs)) return -1;
+    if (skip) return 0;
+  } else {
+    if (!pixels) return -1;
+    enc->context->UpdateSubresource(slot.input.Get(), 0, nullptr, pixels, enc->width * 4, 0);
+  }
+  slot.drawMs = elapsed(start) - slot.captureMs;
+  slot.key = key || (enc->frame == 0 && enc->pending == 0);
+  slot.submitted = Clock::now();
+  if (slot.ready) {
+    enc->context->End(slot.ready.Get());
+    enc->context->Flush();
+  } else if (!enc->encode(slot)) return -1;
+  ++enc->pending;
+  return 1;
+}
+
+extern "C" int nvenc_receive(NvEncoder* enc, unsigned wait, const uint8_t** bytes, unsigned* size, float* stages) {
+  if (!enc->pending) return -1;
+  auto& slot = enc->slots[enc->head];
+  // Drop only unencoded, superseded frames. Submitted pictures may already be H.264 references.
+  if (!slot.mapped && !slot.key && enc->pending > 1 && elapsed(slot.submitted) > 32) {
+    auto& newer = enc->slots[(enc->head + 1) % enc->capacity];
+    if (enc->context->GetData(newer.ready.Get(), nullptr, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK) {
+      enc->head = (enc->head + 1) % enc->capacity;
+      --enc->pending;
+      return 2;
+    }
+  }
+  // Mapping an unfinished D3D11 texture can stall the capture thread behind the game's GPU queue.
+  for (unsigned n = 0; n < enc->pending; ++n) {
+    auto& next = enc->slots[(enc->head + n) % enc->capacity];
+    if (next.mapped) continue;
+    for (;;) {
+      BOOL complete = FALSE;
+      HRESULT hr = enc->context->GetData(next.ready.Get(), &complete, sizeof(complete), 0);
+      if ((hr == S_OK && complete) || (n == 0 && elapsed(next.submitted) >= 50)) {
+        if (!enc->encode(next)) return -1;
+        break;
+      }
+      if (FAILED(hr) || elapsed(next.submitted) >= 1000) return -1;
+      if (n != 0) break;
+      Sleep(1);
+      if (wait < 1000) return 0;
+    }
+    if (!next.mapped) break;
+  }
+  if (slot.done) {
+    DWORD status = WaitForSingleObject(slot.done, wait);
+    if (status == WAIT_TIMEOUT && wait < 1000 && elapsed(slot.submitted) < 1000) return 0;
+    if (status != WAIT_OBJECT_0) return -1;
+  }
+  NV_ENC_LOCK_BITSTREAM lock{};
+  lock.version = NV_ENC_LOCK_BITSTREAM_VER;
+  lock.outputBitstream = slot.bitstream;
+  lock.doNotWait = slot.done != nullptr;
+  if (enc->api.nvEncLockBitstream(enc->session, &lock) != NV_ENC_SUCCESS) return -1;
+  stages[0] = slot.captureMs;
+  stages[1] = slot.drawMs;
+  stages[2] = elapsed(slot.submitted);
+  *bytes = static_cast<const uint8_t*>(lock.bitstreamBufferPtr);
+  *size = lock.bitstreamSizeInBytes;
+  return 1;
+}
+
+extern "C" bool nvenc_frame(NvEncoder* enc, Desktop* desktop, const uint8_t* pixels,
+                            HCURSOR cursor, int x, int y, bool key, const uint8_t** bytes, unsigned* size) {
+  float stages[3];
+  return nvenc_submit(enc, desktop, pixels, cursor, x, y, key) == 1 && nvenc_receive(enc, 1000, bytes, size, stages) == 1;
+}
+
+extern "C" bool nvenc_unlock(NvEncoder* enc) {
+  auto& slot = enc->slots[enc->head];
+  const auto unlocked = enc->api.nvEncUnlockBitstream(enc->session, slot.bitstream);
+  const auto unmapped = enc->api.nvEncUnmapInputResource(enc->session, slot.mapped);
+  slot.mapped = nullptr;
+  enc->head = (enc->head + 1) % enc->capacity;
+  --enc->pending;
+  return unlocked == NV_ENC_SUCCESS && unmapped == NV_ENC_SUCCESS;
 }
 extern "C" void nvenc_close(NvEncoder* encoder) { delete encoder; }

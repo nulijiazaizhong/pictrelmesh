@@ -1,5 +1,6 @@
 #include "flutter_window.h"
 
+#include <atomic>
 #include <optional>
 #include <shellapi.h>
 #include <flutter/method_channel.h>
@@ -18,6 +19,7 @@ void mesh_release(const void* handle);
 namespace {
 FlutterDesktopTextureRegistrarRef textures = nullptr;
 int64_t texture_id = -1;
+std::atomic<bool> frame_pending{false};
 
 struct Frame {
   FlutterDesktopPixelBuffer buffer{};
@@ -25,6 +27,8 @@ struct Frame {
 };
 
 const FlutterDesktopPixelBuffer* AcquireFrame(size_t, size_t, void*) {
+  // Re-arm before reading the latest frame so a concurrent publish can schedule the next vsync.
+  frame_pending.store(false);
   auto frame = std::make_unique<Frame>();
   auto& buffer = frame->buffer;
   frame->handle = mesh_acquire(&buffer.buffer, &buffer.width, &buffer.height);
@@ -38,11 +42,15 @@ const FlutterDesktopPixelBuffer* AcquireFrame(size_t, size_t, void*) {
 }
 
 void NotifyFrame() {
-  FlutterDesktopTextureRegistrarMarkExternalTextureFrameAvailable(textures, texture_id);
+  if (frame_pending.exchange(true)) return;
+  if (!FlutterDesktopTextureRegistrarMarkExternalTextureFrameAvailable(textures, texture_id)) {
+    frame_pending.store(false);
+  }
 }
 
 void ReleaseTexture() {
   mesh_set_notifier(nullptr);
+  frame_pending.store(false);
   if (texture_id >= 0) {
     FlutterDesktopTextureRegistrarUnregisterExternalTexture(textures, texture_id, nullptr, nullptr);
     texture_id = -1;

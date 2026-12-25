@@ -184,7 +184,7 @@ impl Selection {
         }))
     }
 
-    fn valid(&self) -> bool {
+    pub(crate) fn valid(&self) -> bool {
         self.screens
             .iter()
             .all(|s| monitor(s.handle).as_ref() == Some(s))
@@ -202,6 +202,8 @@ use std::ffi::c_void;
 extern "C" {
     fn desktop_open(target: HMONITOR, sw: u32, sh: u32, w: u32, h: u32) -> *mut c_void;
     fn desktop_read(desktop: *mut c_void, dest: *mut u8) -> bool;
+    fn desktop_buffered(desktop: *mut c_void);
+    fn desktop_updated(desktop: *mut c_void) -> bool;
     fn desktop_close(desktop: *mut c_void);
     fn nvenc_open(
         desktop: *mut c_void,
@@ -212,6 +214,24 @@ extern "C" {
         game: bool,
         direct: *mut bool,
     ) -> *mut c_void;
+    fn nvenc_mode(encoder: *mut c_void) -> i32;
+    fn nvenc_submit(
+        encoder: *mut c_void,
+        desktop: *mut c_void,
+        pixels: *const u8,
+        cursor: HCURSOR,
+        x: i32,
+        y: i32,
+        key: bool,
+    ) -> i32;
+    fn nvenc_receive(
+        encoder: *mut c_void,
+        wait: u32,
+        data: *mut *const u8,
+        size: *mut u32,
+        stages: *mut f32,
+    ) -> i32;
+    #[cfg(test)]
     fn nvenc_frame(
         encoder: *mut c_void,
         desktop: *mut c_void,
@@ -264,14 +284,17 @@ impl NvEncoder {
     }
 
     pub fn name(&self) -> &'static str {
-        if self.direct {
-            "gpu"
-        } else {
-            "nvenc"
+        if !self.direct {
+            return "nvenc";
+        }
+        match unsafe { nvenc_mode(self.handle) } {
+            2 => "nv12",
+            1 => "async",
+            _ => "gpu",
         }
     }
 
-    pub fn encode(&mut self, screen: &mut Capturer, key: bool, out: &mut Vec<u8>) -> Result<bool> {
+    pub fn submit(&mut self, screen: &mut Capturer, key: bool) -> Result<i32> {
         let (pixels, cursor, x, y) = if self.direct {
             ensure!(interactive(), "桌面已锁定，共享已停止");
             let (cursor, x, y) = screen.cursor();
@@ -279,33 +302,42 @@ impl NvEncoder {
         } else {
             (screen.frame()?.as_ptr(), null_mut(), 0, 0)
         };
+        Ok(unsafe { nvenc_submit(self.handle, screen.desktop, pixels, cursor, x, y, key) })
+    }
+
+    pub fn receive(
+        &mut self,
+        screen: &Capturer,
+        wait: u32,
+        out: &mut Vec<u8>,
+        stages: &mut [f32; 3],
+    ) -> Result<i32> {
         let mut bytes = std::ptr::null();
         let mut size = 0;
-        let ok = unsafe {
-            if !nvenc_frame(
+        unsafe {
+            let state = nvenc_receive(
                 self.handle,
-                screen.desktop,
-                pixels,
-                cursor,
-                x,
-                y,
-                key,
+                wait,
                 &mut bytes,
                 &mut size,
-            ) {
-                return Ok(false);
+                stages.as_mut_ptr(),
+            );
+            if state != 1 {
+                return Ok(state);
             }
             let valid = !bytes.is_null() && (5..16 * 1024 * 1024 - 32).contains(&size);
             if valid {
                 out.extend_from_slice(std::slice::from_raw_parts(bytes, size as usize));
             }
-            nvenc_unlock(self.handle) && valid
-        };
+            if !nvenc_unlock(self.handle) || !valid {
+                return Ok(-1);
+            }
+        }
         ensure!(
             screen.source.valid() && interactive(),
             "桌面已锁定或屏幕布局已变化，共享已停止"
         );
-        Ok(ok)
+        Ok(1)
     }
 }
 
@@ -317,6 +349,7 @@ pub struct Capturer {
     pub source: Arc<Selection>,
     pub size: (usize, usize),
     pixels: *mut u8,
+    last_media: Option<(std::time::Instant, (HCURSOR, i32, i32))>,
 }
 
 impl Capturer {
@@ -339,6 +372,7 @@ impl Capturer {
                 source,
                 size: (width, height),
                 pixels: null_mut(),
+                last_media: None,
             };
             ensure!(!c.screen.is_null(), "无法读取所选屏幕");
             c.dc = CreateCompatibleDC(c.screen);
@@ -395,7 +429,18 @@ impl Capturer {
         (null_mut(), 0, 0)
     }
 
+    pub fn buffer_readback(&mut self) {
+        if !self.desktop.is_null() {
+            unsafe { desktop_buffered(self.desktop) };
+        }
+    }
+
     pub fn frame(&mut self) -> Result<&[u8]> {
+        self.media_frame(true)?
+            .ok_or_else(|| anyhow::anyhow!("屏幕采集失败"))
+    }
+
+    pub fn media_frame(&mut self, key: bool) -> Result<Option<&[u8]>> {
         unsafe {
             let (w, h) = (self.size.0 as i32, self.size.1 as i32);
             let area = self.source.bounds;
@@ -431,6 +476,17 @@ impl Capturer {
                 }
             }
             let (cursor, x, y) = self.cursor();
+            if !key
+                && !self.desktop.is_null()
+                && !desktop_updated(self.desktop)
+                && self
+                    .last_media
+                    .is_some_and(|(t, pos)| t.elapsed().as_millis() < 500 && pos == (cursor, x, y))
+            {
+                ensure!(self.source.valid(), "屏幕布局已变化，分享已停止");
+                return Ok(None);
+            }
+            self.last_media = Some((std::time::Instant::now(), (cursor, x, y)));
             if !cursor.is_null() {
                 DrawIconEx(
                     self.dc,
@@ -449,10 +505,10 @@ impl Capturer {
                 self.source.valid(),
                 "屏幕布局已变化，分享已停止，请重新选择屏幕"
             );
-            Ok(std::slice::from_raw_parts(
+            Ok(Some(std::slice::from_raw_parts(
                 self.pixels,
                 self.size.0 * self.size.1 * 4,
-            ))
+            )))
         }
     }
 }

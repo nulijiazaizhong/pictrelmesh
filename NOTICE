@@ -1,4 +1,4 @@
-PictrelMesh client 0.9.0 / server 0.3.4 — modified 2026-12-24. Licensed under GNU AGPL v3. See LICENSE.
+PictrelMesh client 0.10.0 / server 0.3.4 — modified 2026-12-25. Licensed under GNU AGPL v3. See LICENSE.
 
 Based on RustDesk, RustDesk Server OSS and hbb_common by Purslane Ltd and contributors.
 https://github.com/rustdesk/rustdesk/tree/1.5.5 (c8fcee54fa301850cbe22190e0c2dc38ba4f67bf)

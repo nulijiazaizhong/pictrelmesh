@@ -36,6 +36,9 @@ class Engine {
   late final shareSettings = _lib.lookupFunction<
       Int32 Function(Int32, Int32, Int32, Int32, Int32),
       int Function(int, int, int, int, int)>('mesh_share_options');
+  late final adapters =
+      _lib.lookupFunction<Void Function(Int32, Int32), void Function(int, int)>(
+          'mesh_adapters');
   late final preferences = _lib.lookupFunction<
       Void Function(Int32, Int32, Int32),
       void Function(int, int, int)>('mesh_preferences');

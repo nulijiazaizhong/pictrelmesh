@@ -1,3 +1,5 @@
+mod decode;
+mod encode;
 mod gdi;
 mod nodes;
 mod room;
@@ -77,6 +79,17 @@ pub extern "C" fn mesh_stop() {
 }
 
 #[no_mangle]
+pub extern "C" fn mesh_adapters(encode: i32, decode: i32) {
+    if !(0..=2).contains(&encode) || !(0..=2).contains(&decode) {
+        return;
+    }
+    if let Some(app) = INSTANCE.lock().unwrap().as_ref() {
+        app.room.lock().unwrap().profile.adapter = encode;
+        app.preferences.lock().unwrap().adapter = decode;
+    }
+}
+
+#[no_mangle]
 pub extern "C" fn mesh_preferences(route: i32, quality: i32, fps: i32) {
     if !(0..=2).contains(&route) {
         return;
@@ -89,7 +102,7 @@ pub extern "C" fn mesh_preferences(route: i32, quality: i32, fps: i32) {
         if !app.nodes.lock().unwrap().switching() {
             prefs.route = route as usize;
         }
-        prefs.choose(preset);
+        prefs.preset = preset;
     }
 }
 

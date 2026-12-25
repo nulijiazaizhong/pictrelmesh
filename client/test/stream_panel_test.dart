@@ -3,6 +3,26 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pictrelmesh/stream_panel.dart';
 
 void main() {
+  testWidgets('游戏锁定时只保留线路选择', (tester) async {
+    for (final rate in [60, 90]) {
+      final stats = StreamStats.parse(
+          '3 0 2 2 7 59.9 7.1 1920 1080 2.9 $rate $rate game')!;
+      await tester.pumpWidget(MaterialApp(
+          home: Scaffold(
+              body: StreamPanel(
+        stats: stats,
+        preferredRoute: 0,
+        quality: 1,
+        targetFps: 30,
+        onChange: (_, __, ___) {},
+      ))));
+      expect(find.text('1080p · $rate FPS'), findsOneWidget);
+      expect(find.byTooltip('调整帧率'), findsNothing);
+      expect(find.byTooltip('调整画质'), findsNothing);
+      expect(find.byTooltip('切换线路'), findsOneWidget);
+    }
+  });
+
   testWidgets('观看指标、切换线路与画质、拖动收起', (tester) async {
     final stats = StreamStats.parse('3 0 2 45 83 14.8 2.15 1920 1080 3.2')!;
     var chosen = (-1, -1, -1);
@@ -20,7 +40,7 @@ void main() {
       '14.8 FPS',
       '2.15 Mbps',
       '1920 × 1080',
-      '3.2 ms'
+      'CPU · 3.2 ms'
     ]) {
       expect(find.text(text), findsOneWidget);
     }
@@ -48,6 +68,10 @@ void main() {
     expect(StreamStats.parse('3 0 4 24 32 60.0 22.2 3840 2160 4.1')!.resolution,
         '3840 × 2160');
     final game = StreamStats.parse('3 0 2 2 7 89.9 8.7 1920 1080 2.9 90 90')!;
+    expect(
+        StreamStats.parse('3 0 2 2 7 89.9 8.7 1920 1080 2.9 90 90 game dxva')!
+            .hardware,
+        isTrue);
     expect(game.hostFps, 90);
     expect(game.requestedFps, 90);
     final grip = find.byIcon(Icons.drag_indicator);

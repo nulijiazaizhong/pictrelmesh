@@ -16,7 +16,7 @@ use sodiumoxide::crypto::{
     kx::SessionKey,
     secretbox::{self, Key, Nonce},
 };
-use std::{future::pending, sync::Arc, time::Instant};
+use std::{collections::VecDeque, future::pending, sync::Arc, time::Instant};
 use tokio::{
     sync::mpsc,
     time::{timeout, Duration},
@@ -92,26 +92,31 @@ impl Preset {
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct ShareProfile {
+    pub adapter: i32,
     pub limit: Preset,
     game: bool,
 }
 
 impl ShareProfile {
-    pub fn new(limit: Preset, game: bool) -> Self {
-        Self {
-            limit: if game {
-                Preset::new(2, 90).unwrap()
-            } else {
-                limit
-            },
-            game,
-        }
+    pub fn new(limit: Preset, mode: i32) -> Option<Self> {
+        let limit = match mode {
+            0 => limit,
+            1 => Preset::new(2, 90)?,
+            2 => Preset::new(2, 60)?,
+            _ => return None,
+        };
+        Some(Self {
+            limit,
+            adapter: 0,
+            game: mode != 0,
+        })
     }
 }
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct Preferences {
-    manual: bool,
+    pub adapter: i32,
+    game: Option<Preset>,
     pub route: usize,
     pub preset: Preset,
     pub screen: u8,
@@ -121,7 +126,8 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             route: 0,
-            manual: false,
+            adapter: 0,
+            game: None,
             preset: Preset::new(2, 30).unwrap(),
             screen: 0,
         }
@@ -129,15 +135,18 @@ impl Default for Preferences {
 }
 
 impl Preferences {
-    pub fn choose(&mut self, preset: Preset) {
-        self.manual |= self.preset != preset;
-        self.preset = preset;
+    fn effective(self) -> Self {
+        Self {
+            preset: self.game.unwrap_or(self.preset),
+            ..self
+        }
     }
 
-    fn follow_game(&mut self, game: bool) {
-        if !self.manual {
-            self.preset = ShareProfile::new(Self::default().preset, game).limit;
-        }
+    fn follow_game(&mut self, enabled: bool, fps: u32) {
+        self.game = match (enabled, fps) {
+            (true, 60 | 90) => Preset::new(2, fps as i32),
+            _ => None,
+        };
     }
 
     fn select(self, available: usize) -> Result<usize> {
@@ -316,6 +325,7 @@ impl Links {
 
 enum Codec {
     Nvidia(NvEncoder),
+    Media(crate::encode::Hardware),
     Software(Box<Encoder>, YUVBuffer),
 }
 
@@ -332,45 +342,99 @@ struct Capture {
     codec: Codec,
     screen: Capturer,
     game: bool,
+    adapter: i32,
 }
 
 impl Capture {
+    #[cfg(test)]
     fn new(preset: Preset, source: Arc<Selection>, game: bool) -> Result<Self> {
-        let screen = Capturer::new(PROFILES[preset.quality()].0, source)?;
-        let codec = match NvEncoder::new(&screen, preset.fps(), preset.bitrate(), game) {
-            Some(hw) => Codec::Nvidia(hw),
+        Self::with_adapter(preset, source, game, 0)
+    }
+    fn with_adapter(
+        preset: Preset,
+        source: Arc<Selection>,
+        game: bool,
+        adapter: i32,
+    ) -> Result<Self> {
+        let mut screen = Capturer::new(PROFILES[preset.quality()].0, source)?;
+        let media = |kind| {
+            crate::encode::Hardware::open(kind, screen.size, preset.fps(), preset.bitrate())
+                .map(Codec::Media)
+        };
+        let nvidia =
+            || NvEncoder::new(&screen, preset.fps(), preset.bitrate(), game).map(Codec::Nvidia);
+        let hardware = match adapter {
+            0 if std::env::var_os("MESH_DISABLE_NVENC").is_some_and(|v| v == "1") => None,
+            1 => media(1),
+            2 => nvidia().or_else(|| media(2)),
+            _ => nvidia().or_else(|| media(1)).or_else(|| media(2)),
+        };
+        if matches!(hardware, Some(Codec::Media(_))) {
+            screen.buffer_readback();
+        }
+        let codec = match hardware {
+            Some(codec) => codec,
             None => Codec::software(preset, &screen)?,
         };
         Ok(Self {
             codec,
             screen,
             game,
+            adapter,
         })
     }
-    fn encode_into(
-        &mut self,
-        preset: Preset,
-        key: bool,
-        out: &mut Vec<u8>,
-    ) -> Result<&'static str> {
+    fn submit(&mut self, preset: Preset, key: bool, frame: &mut EncodedFrame) -> Result<bool> {
         if let Codec::Nvidia(hw) = &mut self.codec {
-            let header = out.len();
-            if hw.encode(&mut self.screen, key, out)? {
-                return Ok(hw.name());
+            frame.encoder = hw.name();
+            match hw.submit(&mut self.screen, key)? {
+                1 => return Ok(true),
+                0 => return Ok(false),
+                _ => self.codec = Codec::software(preset, &self.screen)?,
             }
-            out.truncate(header);
+        }
+        if let Codec::Media(hw) = &mut self.codec {
+            frame.encoder = if hw.kind == 1 { "igpu" } else { "dgpu" };
+            let start = Instant::now();
+            let Some(pixels) = self.screen.media_frame(key)? else {
+                return Ok(false);
+            };
+            frame.stages[0] = start.elapsed().as_secs_f32() * 1000.0;
+            let start = Instant::now();
+            if hw.encode(pixels, key, &mut frame.data) {
+                frame.stages[2] = start.elapsed().as_secs_f32() * 1000.0;
+                ensure!(
+                    self.screen.source.valid() && crate::gdi::interactive(),
+                    "桌面已锁定或屏幕布局已变化，共享已停止"
+                );
+                return Ok(false);
+            }
             self.codec = Codec::software(preset, &self.screen)?;
         }
         let Codec::Software(encoder, image) = &mut self.codec else {
             unreachable!()
         };
+        frame.encoder = "cpu";
         if key {
             encoder.force_intra_frame();
         }
         let size = self.screen.size;
         image.read_bgra8(BgraSliceU8::new(self.screen.frame()?, size));
-        encoder.encode(&*image)?.write_vec(out);
-        Ok("cpu")
+        encoder.encode(&*image)?.write_vec(&mut frame.data);
+        Ok(false)
+    }
+
+    fn receive(&mut self, preset: Preset, frame: &mut EncodedFrame, wait: u32) -> Result<bool> {
+        if let Codec::Nvidia(hw) = &mut self.codec {
+            match hw.receive(&self.screen, wait, &mut frame.data, &mut frame.stages)? {
+                0 => return Ok(false),
+                1 | 2 => return Ok(true),
+                _ => {
+                    frame.data.truncate(9);
+                    self.codec = Codec::software(preset, &self.screen)?;
+                }
+            }
+        }
+        Ok(true)
     }
 }
 
@@ -421,6 +485,21 @@ struct EncodedFrame {
     data: Vec<u8>,
     encoder: &'static str,
     size: (usize, usize),
+    stages: [f32; 3],
+    submitted: bool,
+}
+
+impl EncodedFrame {
+    fn new(job: Request, size: (usize, usize)) -> Self {
+        Self {
+            job,
+            size,
+            data: job.header(),
+            encoder: "-",
+            stages: [0.0; 3],
+            submitted: false,
+        }
+    }
 }
 
 fn encode_frames(
@@ -429,50 +508,78 @@ fn encode_frames(
 ) {
     // DXGI/GDI resources stay on their owning thread. Only the network loop touches the sockets.
     let mut encoder: Option<(Request, Capture)> = None;
-    while let Some(input) = jobs.blocking_recv() {
-        let Some((job, source, profile)) = input else {
-            encoder = None;
-            continue;
-        };
-        if output.is_closed() {
-            break;
-        }
-        let frame = (|| -> Result<_> {
+    let mut pending = VecDeque::<EncodedFrame>::with_capacity(4);
+    let send = |frame| {
+        output
+            .blocking_send(Ok(frame))
+            .map_err(|_| anyhow!("观看已结束"))
+    };
+    let mut run = || -> Result<()> {
+        while !output.is_closed() {
+            let input = if let Some(frame) = pending.front_mut() {
+                let (prev, capture) = encoder.as_mut().context("缺少编码器")?;
+                if !frame.submitted || capture.receive(prev.preset, frame, 1)? {
+                    send(pending.pop_front().unwrap())?;
+                    continue;
+                }
+                if pending.len() == 4 {
+                    continue;
+                }
+                let Ok(input) = jobs.try_recv() else { continue };
+                input
+            } else {
+                let Some(input) = jobs.blocking_recv() else {
+                    break;
+                };
+                input
+            };
+            let Some((job, source, profile)) = input else {
+                for frame in pending.drain(..) {
+                    send(frame)?;
+                }
+                encoder = None;
+                continue;
+            };
             let preset = job.preset.limited(profile.limit);
             if encoder.as_ref().is_some_and(|(prev, capture)| {
                 prev.preset != preset
                     || capture.game != profile.game
+                    || capture.adapter != profile.adapter
                     || !Arc::ptr_eq(&capture.screen.source, &source)
             }) {
+                for frame in pending.drain(..) {
+                    send(frame)?;
+                }
                 encoder = None;
             }
             if encoder.is_none() {
-                encoder = Some((job, Capture::new(preset, source, profile.game)?));
+                encoder = Some((
+                    job,
+                    Capture::with_adapter(preset, source, profile.game, profile.adapter)?,
+                ));
             }
-            let (prev, capture) = encoder.as_mut().context("采集初始化失败")?;
-            let mut data = job.header();
-            let encoder = capture.encode_into(preset, job.epoch != prev.epoch, &mut data)?;
+            let (prev, capture) = encoder.as_mut().unwrap();
+            let mut frame = EncodedFrame::new(job, capture.screen.size);
+            let submitted = capture.submit(preset, job.epoch != prev.epoch, &mut frame)?;
             *prev = Request { preset, ..job };
-            Ok(EncodedFrame {
-                job,
-                data,
-                encoder,
-                size: capture.screen.size,
-            })
-        })();
-        if output.blocking_send(frame).is_err() {
-            break;
+            frame.submitted = submitted;
+            pending.push_back(frame);
         }
+        Ok(())
+    };
+    if let Err(e) = run() {
+        let _ = output.blocking_send(Err(e));
     }
 }
 
 pub async fn capture(mut links: Links, app: &App, id: u32) -> Result<()> {
-    let (jobs, input) = mpsc::channel(1);
-    let (output, mut frames) = mpsc::channel(1);
+    let _resolution = TimerResolution(unsafe { winapi::um::timeapi::timeBeginPeriod(1) == 0 });
+    let (jobs, input) = mpsc::channel(5);
+    let (output, mut frames) = mpsc::channel(4);
     tokio::task::spawn_blocking(move || encode_frames(input, output));
     let mut active: Option<Request> = None;
     let mut pending: Option<Request> = None;
-    let mut busy: Option<Arc<Selection>> = None;
+    let mut busy: VecDeque<Arc<Selection>> = VecDeque::with_capacity(4);
     let mut paused_at = None;
     let mut view: Option<View> = None;
     let mut next_due = Instant::now();
@@ -489,13 +596,13 @@ pub async fn capture(mut links: Links, app: &App, id: u32) -> Result<()> {
                 }
             }
             frame=frames.recv()=>{
-                let EncodedFrame{job,data,encoder,size}=frame.context("视频编码线程已停止")??;
-                let source=busy.take().context("缺少采集屏幕")?;
+                let EncodedFrame{job,data,encoder,size,stages,..}=frame.context("视频编码线程已停止")??;
+                let source=busy.pop_front().context("缺少采集屏幕")?;
                 if active==Some(job) {
                     let current=app.display.lock().unwrap().as_ref().is_some_and(|s|Arc::ptr_eq(s,&source));
                     // Retire the outstanding request without sending pixels from the previous screen.
                     if links.send(job.route,if current {&data} else {&data[..9]}).await && current && data.len()>9 {
-                        app.room.lock().unwrap().sent(id,encoder,size);
+                        app.room.lock().unwrap().sent(id,encoder,size,stages);
                     }
                 }
             }
@@ -565,7 +672,7 @@ pub async fn capture(mut links: Links, app: &App, id: u32) -> Result<()> {
                 }else{pending=Some(job);}
             }
         }
-        if busy.is_none() {
+        if busy.is_empty() || (busy.len() < 4 && app.room.lock().unwrap().profile.game) {
             if let Some(job) = pending.take() {
                 let profile = app.room.lock().unwrap().profile;
                 let period = job.preset.limited(profile.limit).period();
@@ -601,7 +708,7 @@ pub async fn capture(mut links: Links, app: &App, id: u32) -> Result<()> {
                     jobs.send(Some((job, source, profile)))
                         .await
                         .map_err(|_| anyhow!("无法提交采集请求"))?;
-                    busy = Some(authorized);
+                    busy.push_back(authorized);
                     paused_at = None;
                 } else if paused_at != Some(job.epoch) {
                     jobs.send(None)
@@ -632,6 +739,10 @@ struct Meter {
     height: usize,
     decode_ms: f64,
     spare: Vec<u8>,
+    hardware: Option<crate::decode::Hardware>,
+    tried_hw: bool,
+    slow_frames: u8,
+    restart: bool,
 }
 impl Meter {
     fn display(&mut self, app: &App, decoder: &mut Decoder, data: &[u8]) -> Result<bool> {
@@ -640,6 +751,21 @@ impl Meter {
         }
         self.bytes += data.len();
         let start = Instant::now();
+        if let Some(hw) = &mut self.hardware {
+            if let Some((w, h)) = hw.decode(data, &mut self.spare) {
+                self.width = w;
+                self.height = h;
+                self.decode_ms = start.elapsed().as_secs_f64() * 1000.0;
+                self.frames += 1;
+                self.spare = app.publish(std::mem::take(&mut self.spare));
+                return Ok(true);
+            }
+            self.hardware = None;
+            if self.width != 0 {
+                self.restart = true;
+                return Ok(false);
+            }
+        }
         if let Some(image) = decoder.decode(data)? {
             let (width, height) = image.dimensions();
             ensure!(width <= 3840 && height <= 2160, "画面尺寸超限");
@@ -757,6 +883,8 @@ pub async fn render(mut links: Links, app: &App) -> Result<()> {
     let mut inflight = 0;
     let mut active = None;
     let mut meter = Meter::default();
+    let mut hardware_disabled = false;
+    let mut adapter = 0;
     let mut switch = Switch::default();
     let mut checked = false;
     let mut reporting = false;
@@ -811,14 +939,14 @@ pub async fn render(mut links: Links, app: &App) -> Result<()> {
                 if data.starts_with(GAME_MODE) {
                     if data.len()==18 && data[9..17]==epoch.to_le_bytes() && data[17]<=1
                         && active.is_some_and(|(route,_,_)|route==i) {
-                        app.preferences.lock().unwrap().follow_game(data[17]==1);
+                        app.preferences.lock().unwrap().follow_game(data[17]==1,host_fps);
                     }
                     continue;
                 }
                 if data.starts_with(FPS_LIMIT) {
                     if data.len()==18 && data[9..17]==epoch.to_le_bytes() && RATES.contains(&data[17])
                         && active.is_some_and(|(route,_,_)|route==i) {
-                        let requested=app.preferences.lock().unwrap().preset.fps();
+                        let requested=app.preferences.lock().unwrap().effective().preset.fps();
                         let previous=requested.min(host_fps);
                         host_fps=u32::from(data[17]);
                         if requested.min(host_fps)!=previous {tick=frame_clock(requested.min(host_fps));}
@@ -852,7 +980,29 @@ pub async fn render(mut links: Links, app: &App) -> Result<()> {
                     ensure!(active.is_some_and(|(route, preset, _)| route == i && preset == data[0]) && inflight>0,"无效画面");
                     inflight-=1;
                     compatible_sps(&mut data[9..]);
-                    if !meter.display(app,&mut decoder,&data[9..])? {continue;}
+                    if blank_next {
+                        meter.hardware = None;
+                        decoder = Decoder::new()?;
+                    } else if !hardware_disabled && !meter.tried_hw && data.len()>9 {
+                        meter.tried_hw=true;
+                        meter.hardware=crate::decode::Hardware::open(adapter);
+                        hardware_disabled=meter.hardware.is_none();
+                    }
+                    let displayed=meter.display(app,&mut decoder,&data[9..])?;
+                    if displayed && meter.hardware.is_some() && adapter == 0 {
+                        let target=app.preferences.lock().unwrap().effective().preset.fps().min(host_fps);
+                        let budget=1000.0/f64::from(target);
+                        meter.slow_frames=if meter.decode_ms>budget {meter.slow_frames+1} else {0};
+                    }
+                    if meter.restart || meter.slow_frames>=3 {
+                        hardware_disabled=true;
+                        epoch+=1;
+                        active=None;
+                        tick.reset_immediately();
+                        continue;
+                    }
+                    if !displayed {continue;}
+                    if blank_next {meter.tried_hw=false;meter.slow_frames=0;}
                     if paused != blank_next {
                         paused=blank_next;
                         app.show(&format!("viewing {}{}",ROUTE[i],if paused {" paused"} else {""}));
@@ -866,12 +1016,16 @@ pub async fn render(mut links: Links, app: &App) -> Result<()> {
             _=tick.tick()=>{
                 let available=links.available();
                 if switching_trial && available & 2 == 0 {continue;}
-                let prefs=*app.preferences.lock().unwrap();
+                let prefs=app.preferences.lock().unwrap().effective();
                 let i=prefs.select(available)?;
                 if !checked {checked=links.send(i,nodes::CAPABILITY).await;}
                 switch.start(app);
                 let next = (i, prefs.preset.0, prefs.screen);
-                let changed=active!=Some(next);
+                let changed=active!=Some(next) || adapter!=prefs.adapter;
+                if adapter!=prefs.adapter {
+                    adapter=prefs.adapter;
+                    hardware_disabled=false;
+                }
                 if changed {
                     host_fps=144;
                     tick=frame_clock(prefs.preset.fps());
@@ -909,14 +1063,16 @@ pub async fn render(mut links: Links, app: &App) -> Result<()> {
                         links.send(route,&msg).await;
                     }
                 }
-                let window=timing[i].window(prefs.preset.fps().min(host_fps));
+                let window=timing[i].window(prefs.preset.fps().min(host_fps)) + 2 * u32::from(prefs.game.is_some());
                 if inflight<window {
                     let mut request=vec![prefs.preset.0];
                     request.extend(epoch.to_le_bytes());
                     if prefs.screen != 0 {request.push(prefs.screen);}
                     if links.send(i,&request).await {inflight+=1;}
                 }
-                *app.stats.lock().unwrap()=format!("{} {} {} {} {} {:.1} {:.2} {} {} {:.1} {host_fps} {}",
+                let lock = if prefs.game.is_some() { " game" } else { "" };
+                let decode = meter.hardware.as_ref().map_or("cpu", |hw| hw.name());
+                *app.stats.lock().unwrap()=format!("{} {} {} {} {} {:.1} {:.2} {} {} {:.1} {host_fps} {}{lock} {decode}",
                     available,i,prefs.preset.quality(),timing[0].display(),timing[1].display(),meter.fps,meter.mbps,meter.width,meter.height,meter.decode_ms,prefs.preset.fps());
             }
         }
@@ -964,24 +1120,21 @@ mod tests {
     }
 
     #[test]
-    fn game_mode_tracks_default_viewers_and_respects_manual_limits() {
-        let game = ShareProfile::new(Preset::new(1, 24).unwrap(), true);
-        let mut viewer = Preferences::default();
-        viewer.follow_game(true);
-        assert_eq!(viewer.preset, Preset::new(2, 90).unwrap());
-        assert_eq!(
-            Preset::new(4, 144).unwrap().limited(game.limit),
-            viewer.preset
-        );
-        viewer.choose(viewer.preset);
-        viewer.follow_game(false);
-        assert_eq!(viewer.preset, Preset::new(2, 30).unwrap());
-        let mobile = Preset::new(1, 60).unwrap();
-        viewer.choose(mobile);
-        viewer.follow_game(true);
-        assert_eq!(viewer.preset.limited(game.limit), mobile);
-        viewer.follow_game(false);
-        assert_eq!(viewer.preset, mobile);
+    fn game_locks_both_rates_and_restores_manual_settings() {
+        let original = Preset::new(1, 24).unwrap();
+        let mut viewer = Preferences {
+            preset: original,
+            ..Preferences::default()
+        };
+        assert!(ShareProfile::new(original, 3).is_none());
+        for (mode, fps) in [(1, 90), (2, 60), (1, 90)] {
+            let profile = ShareProfile::new(original, mode).unwrap();
+            viewer.follow_game(profile.game, profile.limit.fps());
+            assert_eq!(viewer.effective().preset, Preset::new(2, fps).unwrap());
+            assert_eq!(profile.limit, viewer.effective().preset);
+        }
+        viewer.follow_game(false, 144);
+        assert_eq!(viewer.effective().preset, original);
     }
 
     #[test]
@@ -999,6 +1152,15 @@ mod tests {
         image.read_bgra8(BgraSliceU8::new(&[255; 128 * 72 * 4], (128, 72)));
         let white = job.preset.encoder()?.encode(&image)?.to_vec();
         assert!(meter.display(&app, &mut decoder, &white)?);
+        let shown = app.frame.lock().unwrap().clone().unwrap();
+        for _ in 0..90 {
+            assert!(!meter.display(&app, &mut decoder, &[])?);
+        }
+        assert!(Arc::ptr_eq(
+            &shown,
+            app.frame.lock().unwrap().as_ref().unwrap()
+        ));
+        assert_eq!(meter.frames, 1);
         let blank = black_frame(job)?;
         assert_eq!(&blank[..9], job.header());
         assert!(meter.display(&app, &mut decoder, &blank[9..])?);
@@ -1017,18 +1179,84 @@ mod tests {
     fn nvenc_produces_independently_decodable_keyframes() -> Result<()> {
         for (preset, game) in [
             (Preset::new(1, 60).unwrap(), false),
+            (Preset::new(2, 60).unwrap(), true),
             (Preset::new(2, 90).unwrap(), true),
         ] {
             let mut capture = Capture::new(preset, crate::gdi::primary(), game)?;
             for key in [false, true] {
-                let mut data = Vec::new();
-                let codec = capture.encode_into(preset, key, &mut data)?;
-                assert!(matches!(codec, "gpu" | "nvenc"));
+                let job = Request {
+                    route: 0,
+                    preset,
+                    epoch: 1,
+                    screen: 0,
+                };
+                let mut frame = EncodedFrame::new(job, capture.screen.size);
+                assert!(capture.submit(preset, key, &mut frame)?);
+                assert!(capture.receive(preset, &mut frame, 1000)?);
+                assert!(matches!(frame.encoder, "gpu" | "nvenc" | "nv12" | "async"));
                 let mut decoder = Decoder::new()?;
-                let decoded = decoder.decode(&data)?.context("missing keyframe")?;
+                let decoded = decoder
+                    .decode(&frame.data[9..])?
+                    .context("missing keyframe")?;
                 assert_eq!(decoded.dimensions(), capture.screen.size);
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires an NVIDIA desktop with asynchronous NVENC"]
+    fn nvenc_overlaps_two_pulls_in_order() -> Result<()> {
+        let preset = Preset::new(2, 90).unwrap();
+        let mut capture = Capture::new(preset, crate::gdi::primary(), true)?;
+        let mut frames = Vec::new();
+        for epoch in 1..=2 {
+            let job = Request {
+                route: 0,
+                preset,
+                epoch,
+                screen: 0,
+            };
+            let mut frame = EncodedFrame::new(job, capture.screen.size);
+            assert!(capture.submit(preset, true, &mut frame)?);
+            assert!(matches!(frame.encoder, "nv12" | "async"));
+            frames.push(frame);
+        }
+        for mut frame in frames {
+            assert!(capture.receive(preset, &mut frame, 1000)?);
+            let mut decoder = Decoder::new()?;
+            assert_eq!(
+                decoder
+                    .decode(&frame.data[9..])?
+                    .context("missing keyframe")?
+                    .dimensions(),
+                frame.size
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires Windows DXVA H.264 hardware"]
+    fn dxva_decodes_nv12_with_visible_dimensions() -> Result<()> {
+        let mut hw = crate::decode::Hardware::open(0).context("DXVA open failed")?;
+        let preset = Preset::new(2, 60).unwrap();
+        let mut encoder = preset.encoder()?;
+        let mut image = YUVBuffer::new(1920, 1080);
+        let mut frame = Vec::new();
+        for value in [200, 40, 160] {
+            image.read_bgra8(BgraSliceU8::new(
+                &vec![value; 1920 * 1080 * 4],
+                (1920, 1080),
+            ));
+            let bytes = encoder.encode(&image)?.to_vec();
+            if bytes.is_empty() {
+                continue;
+            }
+            assert_eq!(hw.decode(&bytes, &mut frame), Some((1920, 1080)));
+            assert!(frame[8].abs_diff(value) < 25, "{} vs {}", frame[8], value);
+        }
+        assert!(!frame.is_empty());
         Ok(())
     }
 
