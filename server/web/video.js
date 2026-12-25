@@ -126,6 +126,10 @@ export function capture(videos, send, fail, ws, room, viewer) {
   }
   function retryEncoder() {
     reset();
+    if (room.paused && software) {
+      blank = true;
+      return;
+    }
     unavailable = software;
     software = true;
   }
@@ -185,6 +189,7 @@ export function capture(videos, send, fail, ws, room, viewer) {
       if (data.length !== 9 && data.length !== 10) throw Error('无效观看请求');
       if (data[0] === ping) return send(data);
       const jpeg = !!(data[0] & jpegFlag);
+      viewer.codec = jpeg ? 'JPEG 兼容模式' : software ? 'WebCodecs · 优先软编码' : 'WebCodecs · 优先硬编码';
       const requested = data[0] & 15, rate = rates[(data[0] & 127) >> 4];
       if (!heights[requested] || !rate) throw Error('无效画质');
       const preset = Math.min(requested, room.quality);
@@ -224,8 +229,9 @@ export function capture(videos, send, fail, ws, room, viewer) {
       const w = focus ? focus.w : layout.width, h = focus ? focus.h : layout.height;
       if (!paused && (focus ? focus.video.readyState < 2 : layout.tiles.some(t => t.video.readyState < 2))) return send(request);
       const scale = Math.min(1, height / h, height * 16 / (9 * w));
-      const width = paused ? 64 : Math.max(2, 2 * Math.floor(w * scale / 2));
-      const rows = paused ? 64 : Math.max(2, 2 * Math.floor(h * scale / 2));
+      // Some hardware encoders reject a 64 × 64 pause frame.
+      const width = paused ? 320 : Math.max(2, 2 * Math.floor(w * scale / 2));
+      const rows = paused ? 180 : Math.max(2, 2 * Math.floor(h * scale / 2));
       if (width !== canvas.width || rows !== canvas.height) {
         reset();
         canvas.width = width;
@@ -276,13 +282,18 @@ function isKeyFrame(data) {
   return false;
 }
 
+export function delayLevel(ms) {
+  return ms === undefined ? '' : ms < 80 ? 'good' : ms <= 180 ? 'slow' : 'high';
+}
+
 export function render(ui, send, fail) {
-  const {canvas, overlay, stats, quality, fps, display} = ui;
+  const {canvas, overlay, quality, fps, display} = ui;
   const ctx = canvas.getContext('2d', { alpha: false });
   if (!ctx) throw Error('无法创建观看画布');
   let epoch = 0n, request, clock, decoder, layout = '', waiting = 0, blank = false;
   let frames = 0, last = performance.now(), rtt, baseline, rate, hostFps, firstFrame = true;
   let software = false, jpeg = false, supportsJpeg = false, paused = false, drawing = false;
+  let videoBytes = 0, pausedAt;
   let deadline, attempts = 0, stage, reporting = false;
 
   function stopDecoder() {
@@ -329,6 +340,7 @@ export function render(ui, send, fail) {
     if (firstFrame) {
       firstFrame = false;
       last = now;
+      videoBytes = 0;
       frames = 0;
       reportFrameRate(65535);
     } else {
@@ -386,6 +398,7 @@ export function render(ui, send, fail) {
     stage = '尚未收到视频数据';
     deadline = performance.now() + (attempts ? 4500 : 3000);
     hostFps = undefined;
+    ui.cap.hidden = true;
     const screen = Number(display.value);
     const preset = (fps.selectedIndex << 4) | quality.selectedIndex;
     request = header(jpeg ? preset | jpegFlag : preset, ++epoch, screen ? 10 : 9);
@@ -436,13 +449,24 @@ export function render(ui, send, fail) {
     const now = performance.now();
     if (now - last < 500) return;
     send(header(ping, BigInt(Math.round(now * 1000))));
-    const size = canvas.width ? ` · ${canvas.width}×${canvas.height}` : '';
-    if (clock && !paused && !document.hidden && now >= deadline) recover(stage);
+    if (paused) {
+      const seconds = Math.floor((now - pausedAt) / 1000);
+      ui.pausedFor.textContent = `已等待 ${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`;
+      return;
+    }
+    if (clock && !document.hidden && now >= deadline) recover(stage);
     const measured = Math.round(frames * 1000 / (now - last)) || 0;
     if (!firstFrame) reportFrameRate(measured);
-    const mode = jpeg ? '兼容' : software ? '软解' : '中转';
-    const cap = !jpeg && hostFps < rates[fps.selectedIndex] ? ` · 分享端上限 ${hostFps} FPS` : '';
-    stats.textContent = `${mode} · ${rtt === undefined ? '测量中' : `${rtt} ms`}${size} · ${measured} FPS${cap}`;
+    ui.latency.textContent = rtt === undefined ? '测量中' : `${rtt} ms`;
+    ui.latency.dataset.delay = delayLevel(rtt);
+    ui.resolution.textContent = canvas.width ? `${canvas.width} × ${canvas.height}` : '—';
+    ui.measured.textContent = firstFrame ? '测量中' : `${measured} FPS`;
+    ui.bitrate.textContent = firstFrame ? '—' : `${(videoBytes * 8 / (now - last) / 1000).toFixed(2)} Mbps`;
+    ui.decoder.textContent = jpeg ? 'JPEG 兼容' : software ? '优先软解' : 'WebCodecs';
+    const capped = !jpeg && hostFps < rates[fps.selectedIndex];
+    ui.cap.hidden = !capped && !jpeg && !software;
+    ui.cap.textContent = [jpeg ? '兼容模式' : software ? '优先软解' : '', capped ? `分享端上限 ${hostFps} FPS` : ''].filter(Boolean).join(' · ');
+    videoBytes = 0;
     frames = 0;
     last = now;
   }
@@ -454,7 +478,7 @@ export function render(ui, send, fail) {
       const [id, , , width, height, primary] = line.split(' ');
       if (/^\d+$/.test(id)) display.add(new Option(`屏幕 ${id}${primary === '1' ? '（主屏）' : ''} ${width}×${height}`, id));
     }
-    display.hidden = !layout;
+    display.hidden = paused || !layout;
     if (request.length === 10) select();
   }
   quality.onchange = fps.onchange = display.onchange = ui.retry.onclick = select;
@@ -462,7 +486,10 @@ export function render(ui, send, fail) {
   display.hidden = true;
   canvas.width = 0;
   select();
-  stats.textContent = '测量中';
+  ui.watchState.textContent = '正在观看';
+  ui.latency.textContent = '测量中';
+  ui.latency.dataset.delay = '';
+  ui.resolution.textContent = ui.measured.textContent = ui.bitrate.textContent = ui.decoder.textContent = '—';
   send(header(ping, BigInt(Math.round(performance.now() * 1000))));
   const meter = setInterval(sample, 1000);
   return {
@@ -484,6 +511,12 @@ export function render(ui, send, fail) {
           if (tag === 'PMPAUSE1' && clock) {
             stopDecoder();
             canvas.width = 0;
+            if (!paused) {
+              pausedAt = performance.now();
+              ui.pausedFor.textContent = '已暂停';
+              ui.watchState.textContent = '画面已暂停';
+              ui.viewer.classList.add('paused');
+            }
             paused = true;
             blank = !jpeg;
             show('对方已暂停分享');
@@ -502,11 +535,15 @@ export function render(ui, send, fail) {
       }
       if (paused) {
         paused = false;
+        firstFrame = true;
+        ui.watchState.textContent = '正在观看';
+        ui.viewer.classList.remove('paused');
         deadline = performance.now() + 3000;
         show('正在恢复画面…');
       }
       display.hidden = !layout;
       stage = jpeg ? '兼容画面未显示' : '已收到视频，解码器未输出画面';
+      videoBytes += data.length - 9;
       decode(data.subarray(9));
     },
     close() {

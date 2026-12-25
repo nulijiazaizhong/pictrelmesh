@@ -1,3 +1,5 @@
+import 'dart:ui' show ImageFilter;
+import 'appearance.dart';
 import 'package:flutter/material.dart';
 
 const _routes = ['自动', '直连', '中转'];
@@ -81,12 +83,14 @@ class StreamStats {
 class StreamPanel extends StatefulWidget {
   const StreamPanel(
       {super.key,
+      this.switching = false,
       required this.stats,
       required this.preferredRoute,
       required this.quality,
       required this.targetFps,
       required this.onChange});
 
+  final bool switching;
   final StreamStats stats;
   final int preferredRoute, quality, targetFps;
   final void Function(int route, int quality, int fps) onChange;
@@ -104,12 +108,16 @@ class _StreamPanelState extends State<StreamPanel> {
   Color get _subtle => colors.onSurfaceVariant;
 
   Widget metric(String name, String value) => Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
         child:
             Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
           Text(name, style: TextStyle(color: _subtle)),
           const SizedBox(width: 6),
-          Flexible(child: FittedBox(fit: BoxFit.scaleDown, child: Text(value))),
+          Flexible(
+              child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(value,
+                      style: const TextStyle(fontWeight: FontWeight.w600)))),
         ]),
       );
 
@@ -152,6 +160,7 @@ class _StreamPanelState extends State<StreamPanel> {
     return Expanded(
         child: PopupMenuButton<int>(
       tooltip: label,
+      enabled: !route || !widget.switching,
       position: PopupMenuPosition.under,
       constraints: const BoxConstraints.tightFor(width: 248),
       onSelected: (n) => widget.onChange(route ? n : widget.preferredRoute,
@@ -185,8 +194,15 @@ class _StreamPanelState extends State<StreamPanel> {
       child: SizedBox(
           height: 36,
           child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-            Text(disabled ? _routes[stats.active + 1] : titles[selected],
-                style: TextStyle(color: _mint, fontWeight: FontWeight.w600)),
+            Flexible(
+                child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                        route
+                            ? '线路 · ${_routes[stats.active + 1]}'
+                            : '画质 · ${titles[selected]}',
+                        style: TextStyle(
+                            color: _mint, fontWeight: FontWeight.w600)))),
             Icon(Icons.keyboard_arrow_down, color: _mint, size: 16),
           ])),
     ));
@@ -196,145 +212,118 @@ class _StreamPanelState extends State<StreamPanel> {
   Widget build(BuildContext context) {
     final data = widget.stats;
     final ms = data.latency[data.active];
-    final color = ms < 0
-        ? _subtle
-        : ms < 80
-            ? _mint
-            : ms < 180
-                ? (colors.brightness == Brightness.dark
-                    ? const Color(0xffffd38f)
-                    : const Color(0xff855200))
-                : colors.error;
+    final color = colors.latency(ms);
     return Padding(
-        padding: const EdgeInsets.all(10),
+        padding: const EdgeInsets.all(16),
         child: LayoutBuilder(builder: (context, box) {
-          final compact =
-              compactOverride ?? (box.maxWidth < 640 || box.maxHeight < 380);
+          final compact = compactOverride ??
+              (box.maxWidth + 32 < 640 || box.maxHeight + 32 < 380);
           Offset clamp(Offset point, Size size) => Offset(
               point.dx.clamp(
                   0.0, (box.maxWidth - size.width).clamp(0.0, box.maxWidth)),
               point.dy.clamp(0.0,
                   (box.maxHeight - size.height).clamp(0.0, box.maxHeight)));
+          final header = Row(children: [
+            Expanded(
+                child: MouseRegion(
+                    cursor: SystemMouseCursors.move,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onPanUpdate: (e) {
+                        final size = panel.currentContext!.size!;
+                        setState(() => position =
+                            clamp(clamp(position, size) + e.delta, size));
+                      },
+                      child: Tooltip(
+                          message: '拖动悬浮窗 · 观看端与分享端往返延迟',
+                          child: SizedBox(
+                              height: 36,
+                              child: Row(children: [
+                                const SizedBox(width: 5),
+                                Icon(Icons.drag_indicator,
+                                    color: _subtle, size: 15),
+                                Text(_routes[data.active + 1],
+                                    style: const TextStyle(
+                                        fontWeight: FontWeight.w600)),
+                                const SizedBox(width: 7),
+                                Flexible(
+                                    child: FittedBox(
+                                        fit: BoxFit.scaleDown,
+                                        child: Text(data.delay(data.active),
+                                            style: TextStyle(
+                                                color: color,
+                                                fontWeight: FontWeight.w700)))),
+                              ]))),
+                    ))),
+            IconButton(
+                tooltip: compact ? '展开指标' : '收起指标',
+                onPressed: () => setState(() => compactOverride = !compact),
+                visualDensity: VisualDensity.compact,
+                iconSize: 18,
+                color: _subtle,
+                icon: Icon(compact ? Icons.expand_more : Icons.expand_less))
+          ]);
+          final content = SizedBox(
+              width: compact ? 152 : 232,
+              child: SingleChildScrollView(
+                  child: Column(mainAxisSize: MainAxisSize.min, children: [
+                header,
+                if (!compact) ...[
+                  const Divider(height: 1),
+                  const SizedBox(height: 7),
+                  metric('分辨率', data.resolution),
+                  metric(
+                      '码率', data.bitrate == '—' ? '—' : '${data.bitrate} Mbps'),
+                  metric(
+                      '解码',
+                      data.decode == '—'
+                          ? '—'
+                          : '${data.decoder} · ${data.decode} ms'),
+                  metric('帧率', data.fps == '—' ? '—' : '${data.fps} FPS'),
+                  if (data.game)
+                    metric('游戏锁定', '1080p · ${data.requestedFps} FPS')
+                  else ...[
+                    if (data.hostFps != null &&
+                        data.hostFps! < widget.targetFps)
+                      metric('分享端上限', '${data.hostFps} FPS'),
+                    frameRateMenu(),
+                  ],
+                  const Divider(height: 1),
+                  Row(children: [
+                    selector(true),
+                    if (!data.game) ...[
+                      Container(
+                          width: 1, height: 36, color: colors.outlineVariant),
+                      selector(false),
+                    ]
+                  ]),
+                ]
+              ])));
           return Stack(children: [
             CustomSingleChildLayout(
                 delegate: _PanelLayout(position),
                 child: RepaintBoundary(
                     key: panel,
-                    child: Material(
-                        color: colors.surface.withOpacity(0.96),
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
-                            side: BorderSide(color: colors.outlineVariant)),
-                        clipBehavior: Clip.antiAlias,
-                        child: DefaultTextStyle(
-                            style: TextStyle(
-                                fontFamily: 'Microsoft YaHei UI',
-                                fontSize: 13,
-                                height: 1.35,
-                                color: colors.onSurface,
-                                fontFeatures: const [
-                                  FontFeature.tabularFigures()
-                                ]),
-                            child: SizedBox(
-                                width: compact ? 152 : 184,
-                                child: SingleChildScrollView(
-                                    child: Column(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                      Row(children: [
-                                        Expanded(
-                                            child: MouseRegion(
-                                                cursor: SystemMouseCursors.move,
-                                                child: GestureDetector(
-                                                  behavior:
-                                                      HitTestBehavior.opaque,
-                                                  onPanUpdate: (e) {
-                                                    final size = panel
-                                                        .currentContext!.size!;
-                                                    setState(() => position =
-                                                        clamp(
-                                                            clamp(position,
-                                                                    size) +
-                                                                e.delta,
-                                                            size));
-                                                  },
-                                                  child: Tooltip(
-                                                      message:
-                                                          '拖动悬浮窗 · 观看端与分享端往返延迟',
-                                                      child: SizedBox(
-                                                          height: 36,
-                                                          child: Row(children: [
-                                                            const SizedBox(
-                                                                width: 5),
-                                                            Icon(
-                                                                Icons
-                                                                    .drag_indicator,
-                                                                color: _subtle,
-                                                                size: 15),
-                                                            Text(
-                                                                _routes[
-                                                                    data.active +
-                                                                        1],
-                                                                style: const TextStyle(
-                                                                    fontWeight:
-                                                                        FontWeight
-                                                                            .w600)),
-                                                            const SizedBox(
-                                                                width: 7),
-                                                            Flexible(
-                                                                child: Text(
-                                                                    data.delay(data
-                                                                        .active),
-                                                                    style: TextStyle(
-                                                                        color:
-                                                                            color,
-                                                                        fontWeight:
-                                                                            FontWeight.w700))),
-                                                          ]))),
-                                                ))),
-                                        IconButton(
-                                            tooltip: compact ? '展开指标' : '收起指标',
-                                            onPressed: () => setState(() =>
-                                                compactOverride = !compact),
-                                            visualDensity:
-                                                VisualDensity.compact,
-                                            iconSize: 18,
-                                            color: _subtle,
-                                            icon: Icon(compact
-                                                ? Icons.expand_more
-                                                : Icons.expand_less))
-                                      ]),
-                                      if (!compact) ...[
-                                        const Divider(height: 1),
-                                        const SizedBox(height: 7),
-                                        metric('分辨率', data.resolution),
-                                        metric('码率', '${data.bitrate} Mbps'),
-                                        metric('解码',
-                                            '${data.decoder} · ${data.decode} ms'),
-                                        metric('帧率', '${data.fps} FPS'),
-                                        if (data.game)
-                                          metric('游戏锁定',
-                                              '1080p · ${data.requestedFps} FPS')
-                                        else ...[
-                                          if (data.hostFps != null &&
-                                              data.hostFps! < widget.targetFps)
-                                            metric(
-                                                '分享端上限', '${data.hostFps} FPS'),
-                                          frameRateMenu(),
-                                        ],
-                                        const Divider(height: 1),
-                                        Row(children: [
-                                          selector(true),
-                                          if (!data.game) ...[
-                                            Container(
-                                                width: 1,
-                                                height: 14,
-                                                color: colors.outlineVariant),
-                                            selector(false),
-                                          ]
+                    child: ClipRRect(
+                        borderRadius: BorderRadius.circular(14),
+                        child: BackdropFilter(
+                            filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+                            child: Material(
+                                color: colors.surface.withOpacity(0.92),
+                                shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(14),
+                                    side: BorderSide(color: colors.outline)),
+                                clipBehavior: Clip.antiAlias,
+                                child: DefaultTextStyle(
+                                    style: TextStyle(
+                                        fontFamily: 'Microsoft YaHei UI',
+                                        fontSize: 13,
+                                        height: 1.35,
+                                        color: colors.onSurface,
+                                        fontFeatures: const [
+                                          FontFeature.tabularFigures()
                                         ]),
-                                      ]
-                                    ]))))))),
+                                    child: content)))))),
           ]);
         }));
   }

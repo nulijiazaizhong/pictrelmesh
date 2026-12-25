@@ -1,6 +1,6 @@
 services:
   pictrelmesh-server:
-    image: nulijiazaizhong/pictrelmesh-server:0.3.4
+    image: nulijiazaizhong/pictrelmesh-server:0.3.5
     pull_policy: always
     restart: unless-stopped
     ports:

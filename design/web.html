@@ -1,0 +1,330 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>PictrelMesh 设计稿 · 网页（桌面与移动）</title>
+<link rel="stylesheet" href="design.css">
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+  <symbol id="i-logo" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="14" rx="3"/><path d="M8 21h8M12 18v3M8.5 14l3.5-5 3.5 5M12 9v8"/></symbol>
+  <symbol id="i-share" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="13" rx="2"/><path d="M12 14V3M8.5 6.5L12 3l3.5 3.5"/></symbol>
+  <symbol id="i-watch" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="13" rx="2"/><path d="M8 21h8M12 18v3M10 9l5 3-5 3z"/></symbol>
+  <symbol id="i-server" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M5.6 18.4L7 17M17 7l1.4-1.4"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h8"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="M10.5 13.5a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M13.5 10.5a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M9 5v14M15 5v14"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18a14 14 0 0 1 0-18"/></symbol>
+  <symbol id="i-full" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
+  <symbol id="i-exit" viewBox="0 0 24 24"><path d="M15 4h4a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-4M10 8l-4 4 4 4M6 12h9"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-desktop" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="12" rx="2"/><path d="M8 21h8M12 17v4"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.6-5.9M20 4v5h-5"/></symbol>
+</defs></svg>
+
+<!-- ============ 1 桌面 · 观看入口 ============ -->
+<section class="artboard" id="web-home-watch">
+  <div class="web">
+    <header>
+      <span class="logo"><svg class="i sm"><use href="#i-logo"/></svg></span>
+      <span class="brand">PictrelMesh</span>
+      <span class="grow"></span>
+      <span class="select small">跟随系统 ▾</span>
+    </header>
+    <main>
+      <div class="seg full"><button>分享屏幕</button><button class="on">观看屏幕</button></div>
+      <div class="col tight">
+        <h1>输入分享 ID</h1>
+        <p class="muted">输入对方发来的 9 位数字，对方允许后即可观看。</p>
+      </div>
+      <div class="field">
+        <span>分享 ID</span>
+        <input class="input big" value="482 913 507">
+      </div>
+      <button class="btn primary block">请求观看</button>
+      <p class="small muted row tight"><svg class="i sm"><use href="#i-lock"/></svg>无需登录。画面经端到端加密，服务器只转发密文。</p>
+    </main>
+    <footer><span class="grow">当前节点：watch.example.com</span><a>本版源码</a><a>GitHub</a></footer>
+  </div>
+</section>
+
+<!-- ============ 2 桌面 · 选择分享内容 ============ -->
+<section class="artboard" id="web-share-setup">
+  <div class="web">
+    <header>
+      <span class="logo"><svg class="i sm"><use href="#i-logo"/></svg></span>
+      <span class="brand">PictrelMesh</span>
+      <span class="grow"></span>
+      <span class="select small">跟随系统 ▾</span>
+    </header>
+    <main>
+      <div class="seg full"><button class="on">分享屏幕</button><button>观看屏幕</button></div>
+      <div class="col tight">
+        <h1>选择要分享的内容</h1>
+        <p class="muted">令牌已验证，10 分钟内有效。仅采集画面，不采集声音。</p>
+      </div>
+      <div class="card col">
+        <div class="list">
+          <div class="list-row">
+            <div class="fake" style="width:96px;height:54px;flex:none"><div class="bar"></div></div>
+            <div class="col tight grow"><b>屏幕 1 · 主屏</b><span class="small muted num">2560 × 1440</span></div>
+            <button class="btn sm">移除</button>
+          </div>
+          <div class="list-row">
+            <div class="fake" style="width:96px;height:54px;flex:none"><div class="bar"></div></div>
+            <div class="col tight grow"><b>屏幕 2</b><span class="small muted num">1920 × 1080</span></div>
+            <button class="btn sm">移除</button>
+          </div>
+        </div>
+        <div class="row">
+          <button class="btn grow"><svg class="i sm"><use href="#i-plus"/></svg>继续添加屏幕</button>
+          <button class="btn grow">添加全部屏幕</button>
+        </div>
+      </div>
+      <div class="row">
+        <button class="btn grow">取消</button>
+        <button class="btn primary grow" style="flex:2">生成分享 ID</button>
+      </div>
+    </main>
+    <footer><span class="grow">当前节点：watch.example.com</span><a>本版源码</a><a>GitHub</a></footer>
+  </div>
+</section>
+
+<!-- ============ 3 桌面 · 分享中 ============ -->
+<section class="artboard" id="web-sharing">
+  <div class="web">
+    <header>
+      <span class="logo"><svg class="i sm"><use href="#i-logo"/></svg></span>
+      <span class="brand">PictrelMesh</span>
+      <span class="chip ok"><span class="dot"></span>正在分享</span>
+      <span class="grow"></span>
+      <span class="select small">跟随系统 ▾</span>
+    </header>
+    <main style="max-width:980px">
+      <div class="grid2">
+      <div class="col">
+      <div class="card row between" style="align-items:flex-start">
+        <div class="col tight grow">
+          <span class="small muted">房间号 · 把这组数字告诉观看者</span>
+          <span class="roomid">482 913 507</span>
+          <div class="copyrow">
+            <svg class="i sm muted"><use href="#i-link"/></svg>
+            <span class="url">https://watch.example.com/room/482913507</span>
+            <button class="btn sm"><svg class="i sm"><use href="#i-copy"/></svg>复制链接</button>
+          </div>
+        </div>
+        <button class="btn sm"><svg class="i sm"><use href="#i-copy"/></svg>复制 ID</button>
+      </div>
+      <div class="card col">
+        <h2>分享设置</h2>
+        <div class="grid3">
+          <div class="field"><span>画质上限</span><span class="select">4K ▾</span></div>
+          <div class="field"><span>帧率上限</span><span class="select">144 FPS ▾</span></div>
+          <div class="field"><span>人数上限</span><span class="select">2 人 ▾</span></div>
+        </div>
+        <div class="inline">
+          <div class="col tight"><b>自动同意新请求</b><span class="small muted">每个请求需在 30 秒内批准，等待期间占用名额。</span></div>
+          <span class="switch"></span>
+        </div>
+      </div>
+      <div class="row">
+        <button class="btn grow"><svg class="i sm"><use href="#i-pause"/></svg>暂停分享</button>
+        <button class="btn danger grow"><svg class="i sm"><use href="#i-stop"/></svg>停止分享</button>
+      </div>
+      </div>
+      <div class="col">
+      <div class="col tight">
+        <div class="row between"><h2>观看者</h2><span class="small muted num">正在观看 1 / 2 · 1 人等待中</span></div>
+        <div class="aud">
+          <div class="aud-card pending">
+            <div class="aud-head">
+              <span class="avatar">2</span>
+              <div class="col tight grow"><b>观看者 2 · 192.168.1.24</b><span class="small muted">请求观看 · 30 秒后过期</span></div>
+              <span class="ring" style="--p:.6"></span>
+            </div>
+            <div class="row"><button class="btn sm grow">拒绝</button><button class="btn primary sm grow">允许观看</button></div>
+          </div>
+          <div class="aud-card">
+            <div class="aud-head">
+              <span class="avatar">1</span>
+              <div class="col tight grow"><b>观看者 1 · 203.0.113.7</b><span class="small muted">直连 · WebCodecs 硬编码</span></div>
+              <span class="chip ok">观看</span>
+              <button class="btn danger-quiet sm">断开</button>
+            </div>
+            <div class="metrics">
+              <div class="metric"><b>1920×1080</b><span>分辨率</span></div>
+              <div class="metric"><b>60 FPS</b><span>帧率</span></div>
+              <div class="metric"><b>24 ms</b><span>往返延迟</span></div>
+              <div class="metric"><b>12:35</b><span>观看时长</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      </div>
+      </div>
+    </main>
+    <footer><span class="grow">当前节点：watch.example.com</span><a>本版源码</a><a>GitHub</a></footer>
+  </div>
+</section>
+
+<!-- ============ 4 桌面 · 观看 ============ -->
+<section class="artboard viewer" id="web-viewer">
+  <div class="web" style="grid-template-rows:1fr auto">
+    <div class="stage">
+      <div class="fake" style="width:1280px;height:720px">
+        <div class="w" style="left:6%;top:8%;width:52%;height:62%"></div>
+        <div class="w" style="left:62%;top:14%;width:32%;height:44%"></div>
+        <div class="bar"></div>
+        <div class="cursor" style="left:44%;top:48%"></div>
+      </div>
+    </div>
+    <div class="toolbar">
+      <span class="chip line">直连</span>
+      <span class="chip line num">24 ms</span>
+      <span class="chip line num">1920 × 1080</span>
+      <span class="chip line num">60 FPS</span>
+      <span class="grow"></span>
+      <span class="select sm">屏幕 1 ▾</span>
+      <span class="select sm">高清 1080p ▾</span>
+      <span class="select sm">60 FPS ▾</span>
+      <button class="btn icon sm" title="全屏"><svg class="i"><use href="#i-full"/></svg></button>
+      <button class="btn danger-quiet sm"><svg class="i sm"><use href="#i-exit"/></svg>退出观看</button>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 5 桌面 · 观看异常与暂停 ============ -->
+<section class="artboard viewer" id="web-viewer-states">
+  <div class="web" style="grid-template-rows:1fr auto">
+    <div class="stage">
+      <div class="paused">
+        <div class="col" style="align-items:center;gap:14px">
+          <svg class="i lg" style="width:44px;height:44px"><use href="#i-pause"/></svg>
+          <h1>对方已暂停分享</h1>
+          <p class="muted">对方继续分享后，画面会自动恢复。</p>
+          <div class="chip warn">已等待 2 分 10 秒</div>
+        </div>
+      </div>
+    </div>
+    <div class="toolbar">
+      <span class="chip line">直连</span>
+      <span class="chip line num">— ms</span>
+      <span class="chip warn">画面已暂停</span>
+      <span class="grow"></span>
+      <button class="btn sm"><svg class="i sm"><use href="#i-refresh"/></svg>重新请求画面</button>
+      <button class="btn danger-quiet sm"><svg class="i sm"><use href="#i-exit"/></svg>退出观看</button>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 6 移动 · 竖屏入口 ============ -->
+<section class="artboard" id="web-m-home">
+  <div class="phone">
+    <div class="webhead">
+      <span class="logo"><svg class="i sm"><use href="#i-logo"/></svg></span>
+      <span class="brand">PictrelMesh</span>
+      <span class="grow"></span>
+      <button class="btn icon sm"><svg class="i"><use href="#i-sun"/></svg></button>
+    </div>
+    <main>
+      <div class="tabbar"><button>分享屏幕</button><button class="on">观看屏幕</button></div>
+      <div class="col tight">
+        <h1>输入分享 ID</h1>
+        <p class="muted">输入对方发来的 9 位数字，对方允许后即可观看。</p>
+      </div>
+      <div class="field">
+        <span>分享 ID</span>
+        <input class="input big" style="height:64px;font-size:34px" value="482 913 507">
+      </div>
+      <button class="btn primary block" style="height:52px">请求观看</button>
+      <p class="small muted row tight"><svg class="i sm"><use href="#i-lock"/></svg>无需登录，画面端到端加密。</p>
+      <div class="card inset row between" style="margin-top:auto">
+        <span class="row tight small"><svg class="i sm accent"><use href="#i-server"/></svg>watch.example.com</span>
+        <span class="small muted">本版源码 · GitHub</span>
+      </div>
+    </main>
+  </div>
+</section>
+
+<!-- ============ 7 移动 · 竖屏观看 ============ -->
+<section class="artboard viewer" id="web-m-viewer">
+  <div class="phone">
+    <div class="stage" style="flex:none;height:238px">
+      <div class="fake" style="width:358px;height:202px">
+        <div class="w" style="left:6%;top:10%;width:52%;height:60%"></div>
+        <div class="bar"></div>
+      </div>
+    </div>
+    <div class="sheet" style="flex:1">
+      <span class="grab"></span>
+      <div class="row between">
+        <b>正在观看</b>
+        <span class="row tight"><span class="chip ok">直连</span><span class="chip line num">24 ms</span></span>
+      </div>
+      <div class="metrics" style="grid-template-columns:repeat(2,1fr)">
+        <div class="metric"><b>1920×1080</b><span>分辨率</span></div>
+        <div class="metric"><b>60 FPS</b><span>实测帧率</span></div>
+        <div class="metric"><b>5.2 Mbps</b><span>码率</span></div>
+        <div class="metric"><b>WebCodecs</b><span>解码</span></div>
+      </div>
+      <div class="field"><span>观看屏幕</span><span class="select" style="width:100%">屏幕 1 · 主屏 ▾</span></div>
+      <div class="row">
+        <div class="field grow"><span>画质</span><span class="select">高清 1080p ▾</span></div>
+        <div class="field grow"><span>目标帧率</span><span class="select">60 FPS ▾</span></div>
+      </div>
+      <div class="row" style="margin-top:auto">
+        <button class="btn grow"><svg class="i sm"><use href="#i-full"/></svg>横屏全屏</button>
+        <button class="btn danger-quiet grow"><svg class="i sm"><use href="#i-exit"/></svg>退出观看</button>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 8 移动 · 横屏观看 ============ -->
+<section class="artboard viewer" id="web-m-land">
+  <div class="phone land">
+    <div class="stage">
+      <div class="fake" style="width:600px;height:338px">
+        <div class="w" style="left:6%;top:10%;width:52%;height:60%"></div>
+        <div class="bar"></div>
+        <div class="cursor" style="left:44%;top:48%"></div>
+      </div>
+      <div class="panel" style="position:absolute;left:10px;top:10px;width:200px">
+        <div class="panel-head">
+          <b>直连</b><span class="strong num accent">24 ms</span>
+          <span class="grow"></span>
+          <svg class="i sm muted"><use href="#i-chev"/></svg>
+        </div>
+      </div>
+    </div>
+    <div class="toolbar" style="padding:6px 10px">
+      <span class="chip line num">1920 × 1080</span>
+      <span class="chip line num">60 FPS</span>
+      <span class="grow"></span>
+      <span class="select sm">屏幕 1 ▾</span>
+      <span class="select sm">1080p ▾</span>
+      <span class="select sm">60 FPS ▾</span>
+      <button class="btn danger-quiet sm"><svg class="i sm"><use href="#i-exit"/></svg>退出</button>
+    </div>
+  </div>
+</section>
+
+<script>
+  var s = new URLSearchParams(location.search).get('s');
+  if (s) {
+    document.body.classList.add('solo');
+    document.querySelectorAll('.artboard').forEach(function (a) { a.classList.toggle('on', a.id === s); });
+  } else {
+    document.querySelectorAll('.artboard').forEach(function (a) { a.style.display = 'block'; a.style.margin = '0 auto 32px'; });
+  }
+</script>
+</body>
+</html>

@@ -24,6 +24,41 @@ void main() {
     directory.deleteSync(recursive: true);
   });
 
+  testWidgets('最小窗口放大到 125% 仍可选屏、调整分享条件和输入 ID', (tester) async {
+    File.fromUri(directory.uri.resolve('server.json'))
+        .writeAsStringSync('{"host":"localhost","key":"test"}');
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(944, 601);
+    tester.platformDispatcher.textScaleFactorTestValue = 1.25;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+            window,
+            (call) async => call.method == 'displays'
+                ? '1 0 0 1920 1080 1 DISPLAY1\n2 1920 0 1920 1080 0 DISPLAY2\n'
+                : null);
+    await tester.pumpWidget(PictrelMesh(directory));
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(find.text('本次分享')).dx,
+        greaterThan(tester.getTopRight(find.text('分享范围')).dx));
+    expect(find.text('开始分享').hitTestable(), findsOneWidget);
+    await tester.tap(find.text('修改'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(SwitchListTile, '游戏模式'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('观看'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '01234');
+    await tester.tap(find.text('请求观看'));
+    await tester.pumpAndSettle();
+    expect(find.text('012 34'), findsOneWidget);
+    expect(find.text('请输入 9 位分享 ID'), findsOneWidget);
+  });
+
   testWidgets('关于页显示 GitHub 地址，可复制、打开并查看对应源码位置', (tester) async {
     const url = 'https://github.com/nulijiazaizhong/pictrelmesh';
     final messenger =
@@ -332,7 +367,7 @@ void main() {
     expect(brightness(), Brightness.dark);
     final theme = Theme.of(tester.element(find.byType(Scaffold).first));
     expect(theme.scaffoldBackgroundColor, Colors.black);
-    expect(theme.colorScheme.surface, Colors.black);
+    expect(theme.colorScheme.surface, const Color(0xff0b0d0d));
     expect(find.text('host.example.com'), findsOneWidget);
     expect(titleModes.last, 'dark');
     expect(File.fromUri(directory.uri.resolve('server.json')).existsSync(),

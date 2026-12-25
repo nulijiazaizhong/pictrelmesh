@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'appearance.dart';
@@ -79,7 +78,7 @@ class ScreenDiagram extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final area = screens.last.bounds;
-    final size = large ? const Size(86, 46) : const Size(46, 32);
+    final size = large ? const Size(116, 52) : const Size(46, 32);
     final scale =
         (size.width / area.width).clamp(0.0, size.height / area.height);
     final offset = size.center(Offset.zero) - area.center * scale;
@@ -93,7 +92,7 @@ class ScreenDiagram extends StatelessWidget {
         child: DecoratedBox(
             decoration: BoxDecoration(
           color: active
-              ? colors.primary.withOpacity(.2)
+              ? colors.secondaryContainer
               : colors.surfaceContainerHighest,
           border: Border.all(
               color: active ? colors.primary : colors.outline,
@@ -174,41 +173,130 @@ class ServerProfile {
 void main() => runApp(
     PictrelMesh(Directory('${Platform.environment['APPDATA']}\\PictrelMesh')));
 
+String groupedId(String digits) =>
+    digits.replaceAllMapped(RegExp(r'\d{3}(?=\d)'), (m) => '${m[0]} ');
+
+TextEditingValue formatId(TextEditingValue old, TextEditingValue next) {
+  String digits(String text) => text.replaceAll(RegExp(r'\D'), '');
+  final raw = digits(next.text);
+  final text = groupedId(raw.substring(0, raw.length.clamp(0, 9)));
+  int offset(int end) {
+    final count =
+        digits(next.text.substring(0, end.clamp(0, next.text.length))).length;
+    var index = groupedId('0' * count.clamp(0, 9)).length;
+    if (old.text.length > next.text.length &&
+        text == old.text &&
+        end > 0 &&
+        next.text[end - 1] == ' ') index++;
+    return index.clamp(0, text.length);
+  }
+
+  return TextEditingValue(
+      text: text,
+      selection: TextSelection(
+          baseOffset: offset(next.selection.baseOffset),
+          extentOffset: offset(next.selection.extentOffset)));
+}
+
+Future<void> copyValue(BuildContext context, String value, String label) async {
+  try {
+    await Clipboard.setData(ClipboardData(text: value));
+    if (context.mounted) {
+      ScaffoldMessenger.of(context)
+        ..removeCurrentSnackBar()
+        ..showSnackBar(SnackBar(
+            content: Text('已复制$label'), duration: const Duration(seconds: 1)));
+    }
+  } on PlatformException {
+    if (context.mounted) {
+      await showDialog<void>(
+          context: context,
+          builder: (context) => AlertDialog(
+              title: Text('请手动复制$label'), content: SelectableText(value)));
+    }
+  }
+}
+
 class RoomLink extends StatelessWidget {
   const RoomLink(this.url, {super.key});
   final String url;
+  @override
+  Widget build(BuildContext context) {
+    final c = Theme.of(context).colorScheme;
+    return Container(
+        padding: const EdgeInsets.fromLTRB(14, 8, 8, 8),
+        decoration: BoxDecoration(
+            color: c.surfaceContainer,
+            border: Border.all(color: c.outlineVariant),
+            borderRadius: BorderRadius.circular(10)),
+        child: Row(children: [
+          Icon(Icons.link, size: 18, color: c.onSurfaceVariant),
+          const SizedBox(width: 10),
+          Expanded(
+              child: Tooltip(
+                  message: url,
+                  child: Text(url,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          fontFamily: monoFont,
+                          fontFamilyFallback: monoFallback,
+                          color: c.onSurfaceVariant,
+                          fontSize: 13)))),
+          const SizedBox(width: 8),
+          OutlinedButton.icon(
+              style: smallButton(),
+              icon: const Icon(Icons.copy_outlined, size: 16),
+              label: const Text('复制网页链接'),
+              onPressed: () => copyValue(context, url, '网页链接'))
+        ]));
+  }
+}
+
+class Countdown extends StatefulWidget {
+  const Countdown(this.start, {super.key});
+  final DateTime start;
+  @override
+  State<Countdown> createState() => _CountdownState();
+}
+
+class _CountdownState extends State<Countdown> {
+  late final Timer timer;
+  int get left =>
+      (30 - DateTime.now().difference(widget.start).inSeconds).clamp(0, 30);
+  @override
+  void initState() {
+    super.initState();
+    timer = Timer.periodic(const Duration(seconds: 1), (t) {
+      if (left == 0) t.cancel();
+      setState(() {});
+    });
+  }
 
   @override
-  Widget build(BuildContext context) => Row(children: [
-        const SizedBox(width: 8),
-        Expanded(
-            child: Tooltip(
-                message: url,
-                child: Text(url,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
-                        fontSize: 13)))),
-        TextButton.icon(
-            icon: const Icon(Icons.link, size: 18),
-            label: const Text('复制网页链接'),
-            onPressed: () async {
-              try {
-                await Clipboard.setData(ClipboardData(text: url));
-                if (!context.mounted) return;
-                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-                    content: Text('已复制网页链接'), duration: Duration(seconds: 1)));
-              } on PlatformException {
-                if (!context.mounted) return;
-                await showDialog<void>(
-                    context: context,
-                    builder: (context) => AlertDialog(
-                        title: const Text('请手动复制网页链接'),
-                        content: SelectableText(url)));
-              }
-            }),
-      ]);
+  void dispose() {
+    timer.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = Theme.of(context).colorScheme;
+    final seconds = left;
+    return Row(mainAxisSize: MainAxisSize.min, children: [
+      SizedBox.square(
+          dimension: 20,
+          child: CircularProgressIndicator(
+              value: seconds / 30,
+              color: c.warning,
+              backgroundColor: c.outlineVariant,
+              strokeWidth: 4)),
+      const SizedBox(width: 8),
+      Text('$seconds 秒',
+          style: TextStyle(
+              fontSize: 13, fontWeight: FontWeight.w600, color: c.warning))
+    ]);
+  }
 }
 
 class PictrelMesh extends StatefulWidget {
@@ -283,10 +371,14 @@ class _HomeState extends State<Home> {
   bool canSwitch = false;
   String nodeState = '';
   int? editingProfile;
+  TextEditingController? invalidField;
   ServerProfile? get selected =>
       profiles.isEmpty ? null : profiles[selectedProfile];
   String get savedHost => selected?.host ?? '';
-  ColorScheme get colors => Theme.of(context).colorScheme;
+  final viewerTheme = clientTheme(Brightness.dark);
+  ColorScheme get colors => state == 'viewing'
+      ? viewerTheme.colorScheme
+      : Theme.of(context).colorScheme;
   Color get muted => colors.onSurfaceVariant;
   final zoom = TransformationController();
   String state = 'home', detail = '', error = '';
@@ -312,6 +404,9 @@ class _HomeState extends State<Home> {
           ? 2
           : 1;
   String roster = '';
+  final requests = <String, DateTime>{};
+  DateTime? askedAt;
+  final panelKey = GlobalKey();
   List<List<String>> get people => const LineSplitter()
       .convert(roster)
       .map((line) => line.split(' '))
@@ -399,7 +494,43 @@ class _HomeState extends State<Home> {
     host.text = profile?.host ?? '';
     webOrigin.text = profile?.webOrigin ?? '';
     key.text = profile?.key ?? '';
-    openPage('settings');
+    invalidField = null;
+    if (profiles.isEmpty) {
+      openPage('settings');
+      return;
+    }
+    setState(() => error = '');
+    showDialog<void>(
+        context: context,
+        barrierColor: colors.scrim,
+        builder: (dialog) => StatefulBuilder(builder: (context, refresh) {
+              void submit() {
+                save();
+                if (error.isEmpty) {
+                  Navigator.pop(dialog);
+                } else {
+                  refresh(() {});
+                }
+              }
+
+              return AlertDialog(
+                  scrollable: true,
+                  title: Text(index == null ? '添加服务器' : '编辑服务器'),
+                  content: SizedBox(width: 372, child: settingsPage(submit)),
+                  actions: [
+                    OutlinedButton(
+                        onPressed: () => Navigator.pop(dialog),
+                        child: const Text('取消')),
+                    FilledButton(onPressed: submit, child: const Text('保存设置'))
+                  ]);
+            })).then((_) {
+      if (mounted) {
+        setState(() {
+          error = '';
+          invalidField = null;
+        });
+      }
+    });
   }
 
   void store(List<ServerProfile> next, int index, {String page = 'home'}) {
@@ -428,12 +559,14 @@ class _HomeState extends State<Home> {
   }
 
   void save() {
+    invalidField = name;
     final profileName = name.text.trim();
     final h = host.text.trim(), k = key.text.trim();
     if (profileName.isEmpty) {
       setState(() => error = '请输入服务器名称');
       return;
     }
+    invalidField = host;
     final parts = h.split(':');
     final port = parts.length == 1 ? 21116 : int.tryParse(parts.last) ?? 0;
     if (parts.length > 2 ||
@@ -443,6 +576,7 @@ class _HomeState extends State<Home> {
       setState(() => error = '请输入域名或 IPv4 地址，可附加 1 至 65534 的端口');
       return;
     }
+    invalidField = key;
     final String publicKey;
     try {
       final bytes = base64Decode(k);
@@ -452,17 +586,20 @@ class _HomeState extends State<Home> {
       setState(() => error = '请复制服务器日志中 Public key 后面的完整公钥');
       return;
     }
+    invalidField = name;
     if (profiles.asMap().entries.any((e) =>
         e.key != editingProfile &&
         e.value.name.toLowerCase() == profileName.toLowerCase())) {
       setState(() => error = '已有同名服务器，请换一个名称');
       return;
     }
+    invalidField = webOrigin;
     final origin = ServerProfile.parseOrigin(webOrigin.text);
     if (origin == null) {
       setState(() => error = '请填写网页的 HTTPS 地址，可含端口，请去掉路径和参数');
       return;
     }
+    invalidField = null;
     final profile = ServerProfile(
         name: profileName, host: h, key: publicKey, webOrigin: origin);
     final next = [...profiles];
@@ -516,7 +653,7 @@ class _HomeState extends State<Home> {
           if (state == 'viewing') changeNode(index);
           return;
         }
-        if (state != 'home') return;
+        if (state != 'home' && state != 'profiles') return;
         if (index == -1) {
           editProfile();
         } else if (index != selectedProfile) {
@@ -581,7 +718,7 @@ class _HomeState extends State<Home> {
               ])),
       ],
       child: Padding(
-        padding: EdgeInsets.symmetric(horizontal: live ? 4 : 12, vertical: 12),
+        padding: EdgeInsets.symmetric(horizontal: live ? 10 : 0, vertical: 8),
         child: Row(mainAxisSize: MainAxisSize.min, children: [
           if (switching)
             const SizedBox.square(
@@ -589,14 +726,18 @@ class _HomeState extends State<Home> {
           else
             Icon(live ? Icons.public : Icons.dns_outlined,
                 color: colors.primary, size: 18),
-          const SizedBox(width: 8),
-          Flexible(
-              child: Text(live ? label : '${server.name} · ${server.host}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: colors.onSurface, fontSize: 13))),
-          const SizedBox(width: 6),
-          Icon(Icons.expand_more, size: 18, color: colors.primary),
+          if (!live ||
+              MediaQuery.sizeOf(context).width >= 660 ||
+              switching) ...[
+            const SizedBox(width: 8),
+            Flexible(
+                child: Text(live ? label : '${server.name} · ${server.host}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: colors.onSurface, fontSize: 13))),
+            const SizedBox(width: 6),
+            Icon(Icons.expand_more, size: 18, color: colors.primary)
+          ],
         ]),
       ),
     );
@@ -658,48 +799,68 @@ class _HomeState extends State<Home> {
 
   Widget profileList() =>
       Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Row(children: [
-          TextButton.icon(
-              onPressed: () => openPage('home'),
-              icon: const Icon(Icons.arrow_back, size: 18),
-              label: const Text('返回')),
-          const Spacer(),
-          TextButton.icon(
-              onPressed: () => editProfile(),
-              icon: const Icon(Icons.add, size: 18),
-              label: const Text('添加服务器'))
-        ]),
-        const SizedBox(height: 14),
-        heading('中转服务器', '点击名称切换服务器。分享者和观看者需选择相同的地址和公钥。'),
-        for (var i = 0; i < profiles.length; i++) ...[
-          ListTile(
-            contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-            selected: i == selectedProfile,
-            leading: Icon(i == selectedProfile
-                ? Icons.check_circle_outline
-                : Icons.dns_outlined),
-            title: Text(profiles[i].name,
-                maxLines: 1, overflow: TextOverflow.ellipsis),
-            subtitle: Text(profiles[i].host,
-                maxLines: 1, overflow: TextOverflow.ellipsis),
-            onTap: () => store(profiles, i),
-            trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-              IconButton(
-                  tooltip: '编辑 ${profiles[i].name}',
-                  icon: const Icon(Icons.edit_outlined),
-                  onPressed: () => editProfile(i)),
-              IconButton(
-                  tooltip: '删除 ${profiles[i].name}',
-                  icon: const Icon(Icons.delete_outline),
-                  onPressed: () => _deleteProfile(i)),
+        heading('中转服务器', '分享者和观看者需要选择同一台服务器，地址和公钥必须一致。',
+            action: FilledButton.icon(
+                style: smallButton(),
+                onPressed: () => editProfile(),
+                icon: const Icon(Icons.add, size: 16),
+                label: const Text('添加服务器'))),
+        card(
+            Column(children: [
+              for (final (i, profile) in profiles.indexed) ...[
+                if (i > 0) const Divider(),
+                ListTile(
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10)),
+                    selected: i == selectedProfile,
+                    selectedTileColor: colors.selection,
+                    leading: Icon(
+                        i == selectedProfile ? Icons.check : Icons.dns_outlined,
+                        size: 20),
+                    title: Text(profile.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                            fontWeight: FontWeight.w600, fontSize: 15)),
+                    subtitle: Text(profile.host,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            color: muted,
+                            fontFamily: monoFont,
+                            fontFamilyFallback: monoFallback,
+                            fontSize: 13)),
+                    onTap: () => store(profiles, i),
+                    trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                      if (i == selectedProfile &&
+                          MediaQuery.sizeOf(context).width > 620) ...[
+                        const StatusChip('当前', active: true),
+                        const SizedBox(width: 12)
+                      ],
+                      IconButton(
+                          tooltip: '编辑 ${profile.name}',
+                          icon: const Icon(Icons.edit_outlined, size: 17),
+                          onPressed: () => editProfile(i)),
+                      const SizedBox(width: 8),
+                      IconButton(
+                          tooltip: '删除 ${profile.name}',
+                          icon: const Icon(Icons.delete_outline, size: 17),
+                          onPressed: () => _deleteProfile(i))
+                    ]))
+              ]
             ]),
-          ),
-          const Divider(height: 1),
-        ]
+            padding: 8),
+        const SizedBox(height: 20),
+        card(
+            note(
+                Icons.key_outlined, '首次配置请通过可信渠道核对公钥。观看中切换节点时，双方都要保存同一台目标服务器。'),
+            inset: true)
       ]);
 
   void begin() {
-    if (watching && id.text.length != 9) {
+    final digits = id.text.replaceAll(' ', '');
+    if (watching && digits.length != 9) {
       setState(() => error = '请输入 9 位分享 ID');
       return;
     }
@@ -708,13 +869,13 @@ class _HomeState extends State<Home> {
     showPanel = true;
     preferredRoute = 0;
     quality = 2;
-    targetFps = 30;
+    targetFps = 60;
     final server = selected!;
     sessionNode = selectedProfile;
     switchingTo = null;
     nodeState = '';
     canSwitch = false;
-    engine.start(server.host, server.key, watching ? id.text : '');
+    engine.start(server.host, server.key, watching ? digits : '');
     engine.adapters(encodeAdapter, decodeAdapter);
     if (!watching) {
       if (!applyScreen(screen!)) return;
@@ -755,6 +916,8 @@ class _HomeState extends State<Home> {
     setState(() {
       state = 'home';
       roster = '';
+      requests.clear();
+      askedAt = null;
       paused = false;
       screen = screens.firstOrNull;
       error = message;
@@ -787,11 +950,21 @@ class _HomeState extends State<Home> {
         nextLayout != remoteLayout ||
         nextRoster != roster ||
         nodes != nodeState) {
-      if (nextRoster != roster &&
-          const LineSplitter().convert(nextRoster).any(
-              (line) => line.contains(' request ') && !roster.contains(line))) {
-        unawaited(window.invokeMethod<void>('request'));
+      if (nextRoster != roster) {
+        final pending = const LineSplitter()
+            .convert(nextRoster)
+            .where((line) => line.contains(' request '))
+            .map((line) => line.split(' ').first)
+            .toSet();
+        requests.removeWhere((id, _) => !pending.contains(id));
+        if (pending.length > requests.length) {
+          for (final id in pending) {
+            requests.putIfAbsent(id, DateTime.now);
+          }
+          unawaited(window.invokeMethod<void>('request'));
+        }
       }
+      if (phase == 'asking') askedAt ??= DateTime.now();
       if (nodes != nodeState) updateNode(nodes, phase == 'viewing');
       setState(() {
         state = phase;
@@ -857,7 +1030,7 @@ class _HomeState extends State<Home> {
       context: context,
       builder: (context) => AlertDialog(
               scrollable: true,
-              title: const Text('PictrelMesh  0.10.1'),
+              title: const Text('PictrelMesh  0.10.2'),
               content: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -909,70 +1082,116 @@ class _HomeState extends State<Home> {
                     onPressed: () => Navigator.pop(context),
                     child: const Text('关闭'))
               ]));
-  Widget heading(String title, String hint, {IconData? icon}) =>
-      Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(children: [
-          if (icon != null) ...[
-            Icon(icon, size: 26, color: colors.primary),
-            const SizedBox(width: 10)
-          ],
-          Expanded(
-              child: Text(title,
-                  style: const TextStyle(
-                      fontSize: 24, height: 1.3, fontWeight: FontWeight.w700))),
-        ]),
-        const SizedBox(height: 6),
-        Text(hint, style: TextStyle(fontSize: 14, height: 1.5, color: muted)),
-        SizedBox(height: MediaQuery.sizeOf(context).height < 470 ? 12 : 18)
+  bool get short => MediaQuery.sizeOf(context).height < 470;
+  bool get wide =>
+      MediaQuery.sizeOf(context).width >= 900 &&
+      MediaQuery.textScalerOf(context).scale(16) <= 20;
+  Widget card(Widget child,
+          {double padding = 20,
+          bool inset = false,
+          bool pending = false,
+          Key? key}) =>
+      Container(
+          key: key,
+          decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(14),
+              boxShadow: colors.dark || inset
+                  ? null
+                  : [
+                      BoxShadow(
+                          color: colors.onSurface.withOpacity(.06),
+                          offset: const Offset(0, 1),
+                          blurRadius: 2),
+                      BoxShadow(
+                          color: colors.onSurface.withOpacity(.04),
+                          offset: const Offset(0, 1),
+                          blurRadius: 1)
+                    ]),
+          child: Material(
+              color: pending
+                  ? colors.selection
+                  : inset
+                      ? colors.surfaceContainer
+                      : colors.surface,
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  side: BorderSide(
+                      color: pending ? colors.primary : colors.outlineVariant)),
+              child: Padding(padding: EdgeInsets.all(padding), child: child)));
+  Widget note(IconData icon, String text) => Row(children: [
+        Icon(icon, size: 16, color: muted),
+        const SizedBox(width: 8),
+        Expanded(
+            child: Text(text, style: TextStyle(fontSize: 13, color: muted)))
       ]);
-  Widget settingsPage() =>
-      Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        heading(editingProfile == null ? '添加服务器' : '编辑服务器',
-            '名称仅在本机显示。分享和观看时，请使用同一台服务器。'),
-        TextField(
-            controller: name,
-            autofocus: true,
-            decoration: const InputDecoration(
-                labelText: '服务器名称',
-                hintText: '例如：华东中转',
-                prefixIcon: Icon(Icons.label_outline)),
-            textInputAction: TextInputAction.next),
-        const SizedBox(height: 18),
-        TextField(
-            controller: host,
-            autofocus: false,
-            decoration: const InputDecoration(
-                labelText: '服务器地址',
-                hintText: 'share.example.com:21116',
-                prefixIcon: Icon(Icons.dns_outlined)),
-            textInputAction: TextInputAction.next),
-        const SizedBox(height: 18),
-        TextField(
-            controller: key,
-            decoration: const InputDecoration(
-                labelText: '服务器公钥',
-                hintText: '粘贴服务端日志中的 Public key',
-                prefixIcon: Icon(Icons.key_outlined)),
-            textInputAction: TextInputAction.next),
-        const SizedBox(height: 18),
-        TextField(
-            controller: webOrigin,
-            keyboardType: TextInputType.url,
-            decoration: const InputDecoration(
-                labelText: '网页地址（选填）',
-                hintText: 'https://share.example.com',
-                helperText: '留空使用服务器同名 HTTPS 地址。独立域名或端口请填写实际网页地址。',
-                helperMaxLines: 2,
-                prefixIcon: Icon(Icons.link)),
-            onSubmitted: (_) => save()),
-        const SizedBox(height: 24),
-        Wrap(spacing: 12, runSpacing: 8, children: [
-          FilledButton(onPressed: save, child: const Text('保存设置')),
-          if (profiles.isNotEmpty)
-            TextButton(
-                onPressed: () => openPage('profiles'), child: const Text('取消'))
-        ])
-      ]);
+  Widget heading(String title, String hint, {Widget? action}) => Padding(
+      padding: EdgeInsets.only(bottom: short ? 8 : 20),
+      child: Row(children: [
+        Expanded(
+            child:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(title,
+              style: const TextStyle(
+                  fontSize: 24, height: 1.33, fontWeight: FontWeight.w700)),
+          if (!short) ...[
+            const SizedBox(height: 8),
+            Text(hint, style: TextStyle(color: muted))
+          ]
+        ])),
+        if (action != null) ...[const SizedBox(width: 12), action]
+      ]));
+  Widget settingsPage([VoidCallback? submit]) {
+    Widget field(TextEditingController controller, String label, String hint,
+            IconData icon) =>
+        Padding(
+            padding: const EdgeInsets.only(top: 16),
+            child: TextField(
+                controller: controller,
+                autofocus: controller == name,
+                textInputAction: controller == webOrigin
+                    ? TextInputAction.done
+                    : TextInputAction.next,
+                onSubmitted:
+                    controller == webOrigin ? (_) => (submit ?? save)() : null,
+                decoration: InputDecoration(
+                    labelText: label,
+                    floatingLabelBehavior: FloatingLabelBehavior.always,
+                    hintText: hint,
+                    prefixIcon: Icon(icon, size: 18),
+                    errorText: controller == invalidField && error.isNotEmpty
+                        ? error
+                        : null)));
+    return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (submit == null) const Text('添加服务器', style: headingStyle),
+          Text('名称仅在本机显示。分享和观看时，请使用同一台服务器。',
+              style: TextStyle(color: muted, fontSize: 13)),
+          field(name, '服务器名称', '例如：华东中转', Icons.label_outline),
+          field(host, '服务器地址', 'share.example.com:21116', Icons.dns_outlined),
+          field(key, '服务器公钥', '粘贴服务端日志中的 Public key', Icons.key_outlined),
+          field(webOrigin, '网页地址（选填）', 'https://share.example.com', Icons.link),
+          const SizedBox(height: 6),
+          Text('留空使用服务器同名 HTTPS 地址，用于生成房间链接。',
+              style: TextStyle(fontSize: 13, color: muted)),
+          if (error.isNotEmpty && invalidField == null) errorMessage(),
+          if (submit == null) ...[
+            const SizedBox(height: 16),
+            Align(
+                alignment: Alignment.centerRight,
+                child: FilledButton(onPressed: save, child: const Text('保存设置')))
+          ]
+        ]);
+  }
+
+  Widget errorMessage() => Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Semantics(
+          liveRegion: true,
+          child: Text(error,
+              style: TextStyle(color: colors.error, fontSize: 13))));
+
   Widget screenSelector({bool viewer = false}) {
     final choices = viewer ? remoteScreens : screens;
     final chosen = viewer
@@ -1013,7 +1232,7 @@ class _HomeState extends State<Home> {
             Icon(Icons.expand_more, size: 20, color: muted),
         ]);
     return Padding(
-        padding: viewer ? EdgeInsets.zero : const EdgeInsets.only(bottom: 20),
+        padding: EdgeInsets.zero,
         child: PopupMenuButton<ShareScreen>(
           tooltip: viewer
               ? '切换观看屏幕'
@@ -1074,7 +1293,7 @@ class _HomeState extends State<Home> {
                 )
               : InputDecorator(
                   decoration: InputDecoration(
-                      labelText: live ? '切换分享屏幕' : '分享范围',
+                      labelText: live ? (paused ? '待分享的屏幕' : '切换屏幕') : '分享范围',
                       isDense: true,
                       contentPadding: const EdgeInsets.symmetric(
                           horizontal: 14, vertical: 16),
@@ -1088,171 +1307,215 @@ class _HomeState extends State<Home> {
 
   Widget screenOptions() {
     final size = MediaQuery.sizeOf(context);
-    if (screens.length < 3 ||
-        screens.length > 4 ||
-        size.width < 600 ||
-        size.height < 470 ||
-        MediaQuery.textScalerOf(context).scale(14) > 16) {
+    if (screens.isEmpty || screens.length > 4 || size.width < 600 || short) {
       return screenSelector();
     }
     Widget option(ShareScreen item) {
-      final active = screen == item;
-      final shape = RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
-          side: BorderSide(
-              color: active ? colors.primary : colors.outlineVariant,
-              width: active ? 1.5 : 1));
-      return Expanded(
-          child: Semantics(
-              selected: active,
-              button: true,
-              child: Material(
-                color: active
-                    ? Color.alphaBlend(
-                        colors.primary.withOpacity(.075), colors.surface)
-                    : colors.surface,
-                shape: shape,
-                clipBehavior: Clip.antiAlias,
-                child: InkWell(
-                    onTap: () => setState(() {
-                          screen = item;
-                          error = '';
-                        }),
-                    child: Stack(children: [
-                      Padding(
-                          padding: const EdgeInsets.symmetric(
-                              vertical: 14, horizontal: 6),
-                          child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                Center(
-                                    child: ScreenDiagram(screens, item,
-                                        large: true)),
-                                const SizedBox(height: 10),
-                                Text(item.label,
-                                    textAlign: TextAlign.center,
-                                    style: TextStyle(
-                                        fontSize: 15,
-                                        fontWeight: FontWeight.w600,
-                                        color: active
-                                            ? colors.primary
-                                            : colors.onSurface)),
-                                const SizedBox(height: 4),
-                                FittedBox(
-                                    fit: BoxFit.scaleDown,
-                                    child: Text(item.description,
-                                        style: TextStyle(
-                                            color: muted,
-                                            fontSize: 12,
-                                            fontFeatures: const [
-                                              ui.FontFeature.tabularFigures()
-                                            ]))),
-                              ])),
-                      if (active)
-                        Positioned(
-                            top: 8,
-                            right: 8,
-                            child: Icon(Icons.check_circle,
-                                size: 17, color: colors.primary)),
-                    ])),
-              )));
+      final active = item == screen;
+      return Semantics(
+          selected: active,
+          button: true,
+          child: Material(
+              color: active ? colors.selection : colors.surface,
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  side: BorderSide(
+                      color: active ? colors.primary : colors.outlineVariant,
+                      width: active ? 1.5 : 1)),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                  onTap: () => setState(() {
+                        screen = item;
+                        error = '';
+                      }),
+                  child: Stack(children: [
+                    Padding(
+                        padding: EdgeInsets.all(wide ? 14 : 10),
+                        child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Container(
+                                  height: wide ? 74 : 60,
+                                  alignment: Alignment.center,
+                                  decoration: BoxDecoration(
+                                      color: colors.surfaceContainer,
+                                      borderRadius: BorderRadius.circular(6),
+                                      border: Border.all(
+                                          color: colors.outlineVariant)),
+                                  child: ScreenDiagram(screens, item,
+                                      large: true)),
+                              const SizedBox(height: 10),
+                              Text(item.label,
+                                  style: TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                      color: active
+                                          ? colors.primary
+                                          : colors.onSurface)),
+                              const SizedBox(height: 4),
+                              Text(item.description,
+                                  style: TextStyle(color: muted, fontSize: 13))
+                            ])),
+                    if (active)
+                      Positioned(
+                          top: 8,
+                          right: 8,
+                          child: Icon(Icons.check_circle,
+                              size: 18, color: colors.primary))
+                  ]))));
     }
 
-    return Padding(
-        padding: const EdgeInsets.only(bottom: 20),
+    return LayoutBuilder(builder: (context, box) {
+      final columns = screens.length == 1
+          ? 1
+          : wide
+              ? 2
+              : screens.length;
+      return Wrap(spacing: 12, runSpacing: 12, children: [
+        for (final item in screens)
+          SizedBox(
+              width: (box.maxWidth - 12 * (columns - 1)) / columns,
+              child: option(item))
+      ]);
+    });
+  }
+
+  Widget summary({bool live = false}) {
+    final q = gameMode ? '1080p' : sizes[shareQuality];
+    final fps = gameMode ? gameFps : shareFps;
+    Widget line(String label, String value, {bool alert = false}) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 3),
         child: Row(children: [
-          for (final item in screens) ...[
-            if (item != screens.first) const SizedBox(width: 10),
-            option(item)
-          ]
+          Text(label, style: TextStyle(color: muted, fontSize: 13)),
+          const SizedBox(width: 12),
+          Expanded(
+              child: Text(value,
+                  textAlign: TextAlign.end,
+                  style: TextStyle(
+                      fontWeight: FontWeight.w600,
+                      fontSize: 13,
+                      color: alert ? colors.error : colors.onSurface)))
         ]));
+    return Column(children: [
+      if (!live) ...[
+        Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+          const Text('本次分享', style: headingStyle),
+          TextButton.icon(
+              onPressed: sharingSettings,
+              icon: const Icon(Icons.tune, size: 16),
+              label: const Text('修改'))
+        ]),
+        const SizedBox(height: 12),
+        line('画质上限', q),
+        line('帧率上限', '$fps FPS'),
+        line('观看人数', '最多 $capacity 人')
+      ] else
+        line('画质 / 帧率上限', '$q · $fps FPS'),
+      line('审批方式', automatic ? '自动同意新请求' : '逐人批准', alert: automatic),
+      line('游戏模式', gameMode ? '开启' : '关闭'),
+      if (!live) line('编码显卡', devices[encodeAdapter])
+    ]);
   }
 
   Widget homePage() {
-    Widget tab(bool view, String label, IconData icon) {
-      final active = view == watching;
-      return Expanded(
-          child: Semantics(
-              selected: active,
-              child: TextButton.icon(
-                  style: TextButton.styleFrom(
-                      backgroundColor:
-                          active ? colors.surface : Colors.transparent,
-                      foregroundColor: active ? colors.primary : muted,
-                      minimumSize: const Size(0, 42),
-                      padding: const EdgeInsets.symmetric(horizontal: 6),
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(8),
-                          side: BorderSide(
-                              color: active
-                                  ? colors.outlineVariant
-                                  : Colors.transparent))),
-                  icon: Icon(icon, size: 19),
-                  label: Text(label,
-                      style: TextStyle(
-                          fontWeight:
-                              active ? FontWeight.w700 : FontWeight.w500)),
-                  onPressed: () => setState(() {
-                        watching = view;
-                        error = '';
-                      }))));
-    }
-
-    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      Container(
-          padding: const EdgeInsets.all(4),
-          decoration: BoxDecoration(
-              color: colors.surfaceContainerHighest,
-              borderRadius: BorderRadius.circular(12)),
-          child: Row(children: [
-            tab(false, '分享我的屏幕', Icons.screen_share_outlined),
-            tab(true, '观看屏幕', Icons.desktop_windows_outlined)
-          ])),
-      SizedBox(height: MediaQuery.sizeOf(context).height < 470 ? 6 : 26),
-      if (watching) ...[
+    if (watching) {
+      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         heading('输入分享 ID', '输入对方发来的 9 位数字，对方允许后即可观看。'),
-        TextField(
-            controller: id,
-            autofocus: true,
-            onSubmitted: (_) => begin(),
-            keyboardType: TextInputType.number,
-            textAlign: TextAlign.center,
-            inputFormatters: [
-              FilteringTextInputFormatter.digitsOnly,
-              LengthLimitingTextInputFormatter(9)
-            ],
-            style: const TextStyle(
-                fontSize: 26,
-                fontWeight: FontWeight.w600,
-                letterSpacing: 5,
-                fontFeatures: [ui.FontFeature.tabularFigures()]),
-            decoration: const InputDecoration(
-                hintText: '9 位分享 ID',
-                hintStyle: TextStyle(
-                    fontSize: 16,
-                    letterSpacing: 0,
-                    fontWeight: FontWeight.w400))),
-        const SizedBox(height: 20)
-      ] else ...[
-        Row(children: [
-          const Expanded(
-              child: Text('选择分享范围',
-                  style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700))),
-          sharingButton(),
-        ]),
-        Padding(
-            padding: const EdgeInsets.only(bottom: 12),
-            child: Text(policy,
-                style: TextStyle(
-                    fontSize: 13, color: automatic ? colors.error : muted))),
-        screenOptions(),
-      ],
-      FilledButton.icon(
-          onPressed: watching || screen != null ? begin : null,
-          icon: Icon(
-              watching ? Icons.arrow_forward : Icons.screen_share_outlined,
-              size: 20),
-          label: Text(watching ? '请求观看' : '开始分享'))
+        card(Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Text('分享 ID',
+              style: TextStyle(
+                  color: muted, fontWeight: FontWeight.w600, fontSize: 13)),
+          const SizedBox(height: 6),
+          TextField(
+              controller: id,
+              autofocus: true,
+              onSubmitted: (_) => begin(),
+              onChanged: (_) {
+                if (error.isNotEmpty) setState(() => error = '');
+              },
+              keyboardType: TextInputType.number,
+              textAlign: TextAlign.center,
+              inputFormatters: const [
+                TextInputFormatter.withFunction(formatId)
+              ],
+              style: numberStyle.copyWith(
+                  fontSize: MediaQuery.sizeOf(context).width < 600 ? 28 : 40),
+              decoration: InputDecoration(
+                  hintText: '123 456 789',
+                  hintStyle: numberStyle.copyWith(
+                      color: colors.tertiaryText,
+                      fontSize:
+                          MediaQuery.sizeOf(context).width < 600 ? 28 : 40))),
+          if (error.isNotEmpty) errorMessage(),
+          const SizedBox(height: 12),
+          FilledButton(onPressed: begin, child: const Text('请求观看')),
+          const SizedBox(height: 12),
+          note(Icons.lock_outline, '无需登录。画面经端到端加密，服务器只转发密文。')
+        ])),
+        const SizedBox(height: 20),
+        card(
+            Row(children: [
+              Expanded(
+                  child: note(Icons.dns_outlined,
+                      '${selected!.name}  ${selected!.host}')),
+              TextButton(
+                  onPressed: () => openPage('profiles'),
+                  child: const Text('切换'))
+            ]),
+            inset: true)
+      ]);
+    }
+    final start = FilledButton.icon(
+        onPressed: screen != null ? begin : null,
+        icon: const Icon(Icons.screen_share_outlined, size: 20),
+        label: const Text('开始分享'));
+    final options = screenOptions();
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      heading('分享我的屏幕', '选择要分享的屏幕，确认本次分享的条件。', action: sharingButton()),
+      if (error.isNotEmpty) errorMessage(),
+      if (wide)
+        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Expanded(
+              flex: 115,
+              child: card(Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Text('分享范围', style: headingStyle),
+                          StatusChip(
+                              '${screens.where((s) => s.handle != 0).length} 块屏幕')
+                        ]),
+                    const SizedBox(height: 16),
+                    options,
+                    if (screens.length > 1) ...[
+                      const SizedBox(height: 12),
+                      Text('「全部屏幕」需要主动选择，画面按实际布局合成，屏幕之间的空隙显示为黑色。',
+                          style: TextStyle(fontSize: 13, color: muted))
+                    ]
+                  ]))),
+          const SizedBox(width: 24),
+          Expanded(
+              flex: 100,
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    card(summary()),
+                    const SizedBox(height: 12),
+                    start,
+                    const SizedBox(height: 12),
+                    note(Icons.visibility_outlined, '观看者只能查看画面和光标，键盘与鼠标由你操作。')
+                  ]))
+        ])
+      else ...[
+        Text(policy,
+            style: TextStyle(
+                fontSize: 13, color: automatic ? colors.error : muted)),
+        const SizedBox(height: 10),
+        options,
+        const SizedBox(height: 12),
+        start
+      ]
     ]);
   }
 
@@ -1381,7 +1644,8 @@ class _HomeState extends State<Home> {
         ],
       );
 
-  Widget sharingButton() => TextButton.icon(
+  Widget sharingButton() => OutlinedButton.icon(
+      style: smallButton(),
       onPressed: sharingSettings,
       icon: const Icon(Icons.tune, size: 18),
       label: const Text('分享设置'));
@@ -1393,27 +1657,41 @@ class _HomeState extends State<Home> {
     String warning = '';
     await showDialog<void>(
         context: context,
+        barrierColor: colors.scrim,
         builder: (dialog) => StatefulBuilder(builder: (context, refresh) {
               Widget choice(String label, int value, Map<int, String> options,
                       ValueChanged<int> onChange) =>
                   Row(children: [
                     Expanded(child: Text(label)),
-                    DropdownButton<int>(
-                        value: value,
-                        items: [
-                          for (final item in options.entries)
-                            DropdownMenuItem(
-                                value: item.key, child: Text(item.value))
-                        ],
-                        onChanged: (v) {
-                          if (v != null) refresh(() => onChange(v));
-                        }),
+                    Container(
+                        margin: const EdgeInsets.symmetric(vertical: 6),
+                        height: 44,
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: colors.outline)),
+                        child: DropdownButton<int>(
+                            underline: const SizedBox.shrink(),
+                            borderRadius: BorderRadius.circular(10),
+                            menuWidth: 248,
+                            dropdownColor: colors.surface,
+                            value: value,
+                            items: [
+                              for (final item in options.entries)
+                                DropdownMenuItem(
+                                    value: item.key, child: Text(item.value))
+                            ],
+                            onChanged: (v) {
+                              if (v != null) refresh(() => onChange(v));
+                            })),
                   ]);
               return AlertDialog(
                   scrollable: true,
-                  title: const Text('分享设置'),
+                  title: const Wrap(
+                      alignment: WrapAlignment.spaceBetween,
+                      children: [Text('分享设置'), StatusChip('应用后自动保存')]),
                   content: SizedBox(
-                      width: 340,
+                      width: 372,
                       child: Column(
                           mainAxisSize: MainAxisSize.min,
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1428,6 +1706,20 @@ class _HomeState extends State<Home> {
                               SizedBox(
                                   width: double.infinity,
                                   child: SegmentedButton<int>(
+                                      style: SegmentedButton.styleFrom(
+                                          backgroundColor:
+                                              colors.surfaceContainerHighest,
+                                          selectedBackgroundColor:
+                                              colors.surface,
+                                          selectedForegroundColor:
+                                              colors.primary,
+                                          side: BorderSide(
+                                              color: colors.outlineVariant),
+                                          padding: const EdgeInsets.symmetric(
+                                              horizontal: 4),
+                                          shape: RoundedRectangleBorder(
+                                              borderRadius:
+                                                  BorderRadius.circular(10))),
                                       showSelectedIcon: false,
                                       segments: const [
                                         ButtonSegment(
@@ -1452,12 +1744,13 @@ class _HomeState extends State<Home> {
                                   {for (final n in rates) n: '$n FPS'},
                                   (v) => fps = v),
                             ],
+                            const Divider(height: 20),
                             choice(
                                 '观看人数上限',
                                 limit,
                                 {for (int n = 1; n <= 8; n++) n: '$n 人'},
                                 (v) => limit = v),
-                            const Divider(),
+                            const Divider(height: 20),
                             SwitchListTile(
                                 contentPadding: EdgeInsets.zero,
                                 title: const Text('自动同意新请求'),
@@ -1475,7 +1768,7 @@ class _HomeState extends State<Home> {
                                   style: TextStyle(color: colors.error)),
                           ])),
                   actions: [
-                    TextButton(
+                    OutlinedButton(
                         onPressed: () => Navigator.pop(dialog),
                         child: const Text('取消')),
                     FilledButton(
@@ -1533,154 +1826,300 @@ class _HomeState extends State<Home> {
       _ => '准备编码',
     };
     final pending = phase == 'request';
-    final duration =
-        Duration(seconds: int.parse(seconds)).toString().split('.').first;
-    final delay = rtt == '65535' ? '—' : '$rtt ms';
-    final size = width == '0' ? '—' : '$width×$height';
-    final label = source == 'sent' ? '发送' : '观看';
-    final video = paused
-        ? '已暂停'
-        : width == '0'
-            ? '正在测量'
-            : '$label $size · ${fps == '65535' ? '测量中' : '$fps FPS'}';
+    final connecting = phase == 'connecting';
+    final elapsed = int.parse(seconds);
+    final duration = Duration(seconds: elapsed).toString().split('.').first;
+    final delay = int.parse(rtt);
     final route = phase == 'direct' ? '直连' : '中转';
     void act(int action) => engine.viewerAction(int.parse(number), action);
-    return Column(
-        key: ValueKey(number),
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Divider(),
+    Widget metric(String name, String value, [Color? color]) => Expanded(
+        child: Semantics(
+            label: '$name $value',
+            excludeSemantics: true,
+            child: Container(
+                margin: const EdgeInsets.symmetric(horizontal: 2),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 5, vertical: 10),
+                decoration: BoxDecoration(
+                    color: colors.surfaceContainer,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: colors.outlineVariant)),
+                child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SizedBox(
+                          height: 25,
+                          child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(value,
+                                  style: headingStyle.copyWith(color: color)))),
+                      Text(name, style: TextStyle(color: muted, fontSize: 12))
+                    ]))));
+    return card(
+        Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           Row(children: [
+            CircleAvatar(
+                radius: 17,
+                backgroundColor: colors.secondaryContainer,
+                foregroundColor: colors.onSecondaryContainer,
+                child: Text(number,
+                    style: const TextStyle(
+                        fontSize: 13, fontWeight: FontWeight.bold))),
+            const SizedBox(width: 12),
             Expanded(
-                child: Text('观看者 $number · $address',
-                    style: const TextStyle(fontWeight: FontWeight.w600))),
-            if (pending) ...[
-              TextButton(onPressed: () => act(0), child: const Text('拒绝')),
-              FilledButton(onPressed: () => act(1), child: const Text('允许观看'))
-            ] else
+                child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                  Text('观看者 $number · $address',
+                      style: const TextStyle(fontWeight: FontWeight.w700)),
+                  Text(
+                      pending
+                          ? '请求观看'
+                          : connecting
+                              ? '正在连接…'
+                              : '已连接 · $route',
+                      style: TextStyle(color: muted, fontSize: 13))
+                ])),
+            const SizedBox(width: 8),
+            if (pending)
+              Countdown(requests[number]!)
+            else ...[
+              if (!connecting) ...[
+                StatusChip(
+                    paused
+                        ? '暂停'
+                        : source == 'sent'
+                            ? '发送'
+                            : '观看',
+                    active: true,
+                    warning: paused),
+                const SizedBox(width: 8)
+              ],
               TextButton(
+                  style: smallButton(
+                      foreground: colors.error,
+                      background: colors.errorContainer),
                   onPressed: () => act(2),
-                  child: Text('断开连接', style: TextStyle(color: colors.error)))
+                  child: const Text('断开连接'))
+            ]
           ]),
-          Text(
-              pending
-                  ? '请求观看 · 30 秒后过期'
-                  : phase == 'connecting'
-                      ? '正在连接…'
-                      : '$route · $encoder\n$video · 延迟 $delay · 观看 $duration',
-              style: TextStyle(
-                  fontSize: 13,
-                  color: muted,
-                  fontFeatures: const [ui.FontFeature.tabularFigures()])),
-          if (!paused && const {'igpu', 'dgpu'}.contains(codec) && width != '0')
-            Text('采集 $captureMs ms · 转换与编码 $encodeMs ms',
-                style: TextStyle(fontSize: 12, color: muted)),
-          if (!paused &&
-              const {'gpu', 'async', 'nv12'}.contains(codec) &&
-              width != '0')
-            Text('采集 $captureMs ms · 缩放提交 $scaleMs ms · 编码含排队 $encodeMs ms',
-                style: TextStyle(fontSize: 12, color: muted)),
-          const SizedBox(height: 10),
-        ]);
+          if (pending) ...[
+            const SizedBox(height: 12),
+            sessionActions(
+                OutlinedButton(
+                    style: smallButton(),
+                    onPressed: () => act(0),
+                    child: const Text('拒绝')),
+                FilledButton(
+                    style: smallButton(),
+                    onPressed: () => act(1),
+                    child: const Text('允许观看')))
+          ] else if (!connecting && !paused) ...[
+            const SizedBox(height: 12),
+            Row(children: [
+              metric('分辨率', width == '0' ? '—' : '$width × $height'),
+              metric('帧率', fps == '65535' ? '测量中' : '$fps FPS'),
+              metric('往返延迟', delay == 65535 ? '测量中' : '$rtt ms',
+                  colors.latency(delay)),
+              metric('观看时长', elapsed < 3600 ? duration.substring(2) : duration)
+            ]),
+            const SizedBox(height: 12),
+            Text(
+                [
+                  encoder,
+                  if (width != '0' && const {'igpu', 'dgpu'}.contains(codec))
+                    '采集 $captureMs ms · 转换与编码 $encodeMs ms',
+                  if (width != '0' &&
+                      const {'gpu', 'async', 'nv12'}.contains(codec))
+                    '采集 $captureMs ms · 缩放提交 $scaleMs ms · 编码含排队 $encodeMs ms'
+                ].join('　'),
+                style: TextStyle(fontSize: 13, color: muted))
+          ]
+        ]),
+        key: ValueKey(number),
+        pending: pending,
+        padding: 16);
+  }
+
+  Widget waitingPage() {
+    final step = askedAt == null
+        ? 0
+        : state == 'asking'
+            ? 1
+            : 2;
+    final steps = ['连接节点', '等待分享者允许', '协商加密通道'];
+    return card(
+        Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Semantics(
+          liveRegion: true,
+          child: Text(watching ? steps[step] : '正在建立连接', style: headingStyle)),
+      const SizedBox(height: 12),
+      Text(savedHost, style: TextStyle(color: muted)),
+      const SizedBox(height: 16),
+      for (var i = 0; i < (watching ? 3 : 1); i++)
+        Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Row(children: [
+              if (i == step)
+                const SizedBox.square(
+                    dimension: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2))
+              else
+                Icon(i < step ? Icons.check_circle : Icons.circle_outlined,
+                    color: i < step ? colors.primary : muted, size: 18),
+              const SizedBox(width: 12),
+              Expanded(
+                  child: Text(!watching
+                      ? '注册分享房间'
+                      : i == 0 && step > 0
+                          ? '已连接节点'
+                          : steps[i])),
+              if (i == 1 && step == 1) Countdown(askedAt!)
+            ])),
+      const SizedBox(height: 16),
+      OutlinedButton(onPressed: () => end(), child: const Text('取消连接'))
+    ]));
   }
 
   Widget sessionPage() {
-    final live = state == 'sharing';
     final viewers = people;
     final count =
         viewers.where((row) => row[1] == 'direct' || row[1] == 'relay').length;
-    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      if (live) ...[
-        Row(children: [
-          Expanded(
-              child: Text(paused ? '已暂停分享' : '正在分享',
-                  style: const TextStyle(
-                      fontSize: 22, fontWeight: FontWeight.bold))),
-          sharingButton()
-        ]),
-        Text(policy,
-            style: TextStyle(
-                fontSize: 13, color: automatic ? colors.error : muted)),
-        const SizedBox(height: 10),
-        if (detail == 'legacy')
-          const Text('当前服务器仅支持单人观看，请升级到 0.3.0。')
-        else if (detail == 'offline')
-          const Text('服务器注册中断，暂时无法接收新请求。')
-        else
-          Container(
-              padding: const EdgeInsets.fromLTRB(18, 12, 10, 12),
-              decoration: BoxDecoration(
-                  color: colors.surfaceContainer,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: colors.outlineVariant)),
-              child: Row(children: [
-                Expanded(
-                    child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        alignment: Alignment.centerLeft,
-                        child: SelectableText(
-                            detail
-                                .replaceAllMapped(
-                                    RegExp(r'\d{3}'), (m) => '${m[0]} ')
-                                .trim(),
-                            style: TextStyle(
-                                fontSize: 38,
-                                letterSpacing: 2,
-                                color: colors.primary,
-                                fontWeight: FontWeight.w700,
-                                fontFeatures: const [
-                                  ui.FontFeature.tabularFigures()
-                                ])))),
-                TextButton.icon(
-                    onPressed: () {
-                      Clipboard.setData(ClipboardData(text: detail));
-                      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-                          content: Text('已复制分享 ID'),
-                          duration: Duration(seconds: 1)));
-                    },
-                    icon: const Icon(Icons.copy_outlined, size: 18),
-                    label: const Text('复制分享 ID'))
-              ])),
-        if (RegExp(r'^\d{9}$').hasMatch(detail))
-          RoomLink(selected!.roomUrl(detail)),
-        const SizedBox(height: 14),
-        screenSelector(),
-      ] else ...[
-        const LinearProgressIndicator(),
-        const SizedBox(height: 28),
-        heading(state == 'asking' ? '等待分享者确认' : '正在建立连接',
-            state == 'asking' ? '对方允许后将自动显示画面。' : savedHost)
-      ],
-      if (live)
-        sessionActions(
-            paused
-                ? FilledButton.icon(
-                    onPressed: togglePause,
-                    icon: const Icon(Icons.play_arrow),
-                    label: const Text('继续分享'))
-                : OutlinedButton.icon(
-                    onPressed: togglePause,
-                    icon: const Icon(Icons.pause),
-                    label: const Text('暂停分享')),
-            FilledButton.icon(
-                style: FilledButton.styleFrom(
-                    backgroundColor: const Color(0xffbd303c),
-                    foregroundColor: Colors.white),
-                onPressed: () => end(),
-                icon: const Icon(Icons.stop),
-                label: const Text('停止分享')))
-      else
+    final wait = viewers.length - count;
+    final actions = sessionActions(
+        paused
+            ? FilledButton.icon(
+                onPressed: togglePause,
+                icon: const Icon(Icons.play_arrow, size: 18),
+                label: const Text('继续分享'))
+            : OutlinedButton.icon(
+                onPressed: togglePause,
+                icon: const Icon(Icons.pause, size: 18),
+                label: const Text('暂停分享')),
         FilledButton.icon(
+            style: FilledButton.styleFrom(
+                backgroundColor: colors.error, foregroundColor: colors.onError),
             onPressed: () => end(),
-            icon: const Icon(Icons.close),
-            label: const Text('取消连接')),
-      if (live) ...[
-        const SizedBox(height: 18),
-        Text(
-            '正在观看 $count / $capacity${viewers.length > count ? ' · ${viewers.length - count} 人等待中' : ''}',
-            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
-        for (final row in viewers.reversed) audienceRow(row),
+            icon: const Icon(Icons.stop, size: 18),
+            label: const Text('停止分享')));
+    final room = card(detail == 'legacy' || detail == 'offline'
+        ? Text(
+            detail == 'legacy'
+                ? '当前服务器仅支持单人观看，请升级到 0.3.0。'
+                : '服务器注册中断，暂时无法接收新请求。',
+            style: TextStyle(color: colors.warning))
+        : Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Expanded(
+                child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                  Text('房间号 · 把这组数字告诉观看者',
+                      style: TextStyle(fontSize: 13, color: muted)),
+                  const SizedBox(height: 8),
+                  Align(
+                      alignment: Alignment.centerLeft,
+                      child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: SelectableText(groupedId(detail),
+                              style: numberStyle.copyWith(
+                                  color: colors.primary)))),
+                  const SizedBox(height: 8),
+                  RoomLink(selected!.roomUrl(detail))
+                ])),
+            const SizedBox(width: 12),
+            Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+              OutlinedButton.icon(
+                  style: smallButton(),
+                  onPressed: () => copyValue(context, detail, '分享 ID'),
+                  icon: const Icon(Icons.copy_outlined, size: 16),
+                  label: const Text('复制分享 ID')),
+              if (wide) ...[
+                const SizedBox(height: 12),
+                Text('链接打不开时请核对节点网页地址',
+                    style: TextStyle(color: muted, fontSize: 13))
+              ]
+            ])
+          ]));
+    final audience =
+        Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            const Text('观看者', style: headingStyle),
+            Semantics(
+                liveRegion: true,
+                child: Text(
+                    '正在观看 $count / $capacity${wait > 0 ? ' · $wait 人等待中' : ''}',
+                    style: TextStyle(fontSize: 13, color: muted)))
+          ]),
+      if (viewers.isEmpty) ...[
+        const SizedBox(height: 12),
+        card(
+            Column(children: [
+              Text('还没有观看者，把房间链接发给对方。', style: TextStyle(color: muted)),
+              if (RegExp(r'^\d{9}$').hasMatch(detail))
+                TextButton(
+                    onPressed: () =>
+                        copyValue(context, selected!.roomUrl(detail), '网页链接'),
+                    child: const Text('复制邀请链接'))
+            ]),
+            inset: true)
+      ],
+      for (final row in viewers.reversed) ...[
+        const SizedBox(height: 12),
+        audienceRow(row)
       ]
+    ]);
+    final controls =
+        Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      screenSelector(),
+      const Divider(height: 24),
+      summary(live: true),
+      const SizedBox(height: 10),
+      TextButton.icon(
+          onPressed: sharingSettings,
+          icon: const Icon(Icons.tune, size: 16),
+          label: const Text('分享设置'))
+    ]);
+    Widget scroll(Widget child) => SingleChildScrollView(
+        padding: const EdgeInsets.only(bottom: 4), child: child);
+    if (!wide) {
+      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        actions,
+        const SizedBox(height: 12),
+        Expanded(
+            child: scroll(Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+              room,
+              const SizedBox(height: 16),
+              card(controls),
+              const SizedBox(height: 16),
+              audience
+            ])))
+      ]);
+    }
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      room,
+      const SizedBox(height: 20),
+      Expanded(
+          child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Expanded(flex: 115, child: scroll(audience)),
+        const SizedBox(width: 24),
+        Expanded(
+            flex: 100,
+            child: card(Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Text('分享控制', style: headingStyle),
+                  const SizedBox(height: 12),
+                  actions,
+                  const Divider(height: 28),
+                  Flexible(child: scroll(controls)),
+                ])))
+      ]))
     ]);
   }
 
@@ -1694,26 +2133,26 @@ class _HomeState extends State<Home> {
           child: Focus(
               autofocus: true,
               child: Scaffold(
-                  backgroundColor: Colors.black,
+                  backgroundColor: colors.surfaceContainerLowest,
                   body: Column(children: [
                     Expanded(
                         child: Stack(fit: StackFit.expand, children: [
                       if (paused)
-                        const Center(
+                        Center(
                             child: Column(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
                               Icon(Icons.pause_circle_outline,
-                                  size: 48, color: Colors.white70),
-                              SizedBox(height: 14),
+                                  size: 48, color: muted),
+                              const SizedBox(height: 14),
                               Text('对方已暂停分享',
                                   style: TextStyle(
-                                      color: Colors.white,
+                                      color: colors.onSurface,
                                       fontSize: 20,
                                       fontWeight: FontWeight.w600)),
-                              SizedBox(height: 8),
+                              const SizedBox(height: 8),
                               Text('对方继续分享后，画面会自动恢复',
-                                  style: TextStyle(color: Colors.white70)),
+                                  style: TextStyle(color: muted)),
                             ]))
                       else if (textureId == null || aspect == null)
                         const Center(child: CircularProgressIndicator())
@@ -1728,51 +2167,58 @@ class _HomeState extends State<Home> {
                                         textureId: textureId!,
                                         filterQuality: FilterQuality.low)))),
                       if (StreamStats.parse(metrics)
-                          case final StreamStats stats
-                          when showPanel && !paused)
-                        StreamPanel(
-                            stats: stats,
-                            preferredRoute: preferredRoute,
-                            quality: quality,
-                            targetFps: targetFps,
-                            onChange: (r, q, fps) {
-                              if (state != 'viewing') return;
-                              if (switchingTo != null && r != preferredRoute) {
-                                nodeNotice('请等待节点切换完成');
-                                return;
-                              }
-                              engine.preferences(r, q, fps);
-                              setState(() {
-                                preferredRoute = r;
-                                quality = q;
-                                targetFps = fps;
-                              });
-                            }),
+                          case final StreamStats stats)
+                        Offstage(
+                            offstage: !showPanel || paused,
+                            child: StreamPanel(
+                                key: panelKey,
+                                switching: switchingTo != null,
+                                stats: stats,
+                                preferredRoute: preferredRoute,
+                                quality: quality,
+                                targetFps: targetFps,
+                                onChange: (r, q, fps) {
+                                  if (state != 'viewing') return;
+                                  if (switchingTo != null &&
+                                      r != preferredRoute) {
+                                    nodeNotice('请等待节点切换完成');
+                                    return;
+                                  }
+                                  engine.preferences(r, q, fps);
+                                  setState(() {
+                                    preferredRoute = r;
+                                    quality = q;
+                                    targetFps = fps;
+                                  });
+                                })),
                     ])),
                     viewerToolbar()
                   ]))));
 
   Widget viewerToolbar() {
     final width = MediaQuery.sizeOf(context).width;
-    final small = width < 500;
+    final small = width < 660;
     final tools = Row(mainAxisSize: MainAxisSize.min, children: [
       adapterMenu(),
+      const SizedBox(width: 8),
       widget.appearance,
+      const SizedBox(width: 8),
       if (!paused) ...[
         IconButton(
             tooltip: showPanel ? '隐藏悬浮窗' : '显示悬浮窗',
             isSelected: showPanel,
             style: IconButton.styleFrom(
                 foregroundColor: showPanel ? colors.primary : muted,
-                backgroundColor:
-                    showPanel ? colors.primary.withOpacity(.1) : null),
+                backgroundColor: showPanel ? colors.secondaryContainer : null),
             icon: const Icon(Icons.monitor_heart_outlined),
             onPressed: () => setState(() => showPanel = !showPanel)),
+        const SizedBox(width: 8),
         IconButton(
             tooltip: '适应窗口',
             onPressed: () => zoom.value = Matrix4.identity(),
             icon: const Icon(Icons.fit_screen_outlined)),
       ],
+      const SizedBox(width: 8),
       IconButton(
           tooltip: full ? '退出全屏 Esc' : '全屏 F11',
           onPressed: () => fullscreen(!full),
@@ -1788,7 +2234,7 @@ class _HomeState extends State<Home> {
         TextButton.icon(
             style: TextButton.styleFrom(
                 foregroundColor: colors.error,
-                backgroundColor: colors.error.withOpacity(.1),
+                backgroundColor: colors.errorContainer,
                 shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(8))),
             onPressed: () => end(),
@@ -1802,7 +2248,7 @@ class _HomeState extends State<Home> {
           decoration: BoxDecoration(
               border: Border(top: BorderSide(color: colors.outlineVariant))),
           padding:
-              EdgeInsets.symmetric(horizontal: small ? 6 : 14, vertical: 4),
+              EdgeInsets.symmetric(horizontal: small ? 6 : 16, vertical: 8),
           child: Column(children: [
             Row(children: [
               if (remoteScreens.isNotEmpty && !paused) ...[
@@ -1827,93 +2273,171 @@ class _HomeState extends State<Home> {
 
   @override
   Widget build(BuildContext context) {
-    if (state == 'viewing') return viewer();
+    if (state == 'viewing') return Theme(data: viewerTheme, child: viewer());
+    final live = state == 'sharing';
+    final setup = state == 'settings';
+    final idle = state == 'home' || state == 'profiles';
+    final narrow = MediaQuery.sizeOf(context).width < 600;
+    final server = selected;
+    final manage = state == 'profiles' || setup;
+    Widget nav(String title, IconData icon, bool active, VoidCallback onTap) {
+      final ink = active ? colors.onSecondaryContainer : muted;
+      return Semantics(
+          selected: active,
+          child: TextButton(
+              style: TextButton.styleFrom(
+                  foregroundColor: ink,
+                  backgroundColor: active ? colors.secondaryContainer : null,
+                  padding: EdgeInsets.symmetric(
+                      vertical: narrow ? 6 : 12, horizontal: 2)),
+              onPressed: idle ? onTap : null,
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                Icon(icon, size: 20, color: ink),
+                const SizedBox(height: 4),
+                Text(title,
+                    style: TextStyle(
+                        fontSize: 12, color: ink, fontWeight: FontWeight.w600))
+              ])));
+    }
+
+    void home(bool view) {
+      watching = view;
+      openPage('home');
+    }
+
+    final content = live
+        ? sessionPage()
+        : SingleChildScrollView(
+            key: ValueKey((state, watching)),
+            child: Align(
+                alignment: Alignment.topLeft,
+                child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                        maxWidth: state == 'home' && !watching
+                            ? double.infinity
+                            : setup
+                                ? 420
+                                : 540),
+                    child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if (state == 'home')
+                            homePage()
+                          else if (manage) ...[
+                            if (setup) card(settingsPage()) else profileList(),
+                            if (!setup &&
+                                error.isNotEmpty &&
+                                ModalRoute.of(context)?.isCurrent == true)
+                              errorMessage()
+                          ] else
+                            waitingPage()
+                        ]))));
     return Scaffold(
         body: Column(children: [
       Container(
+          height: 56,
           color: colors.surface,
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+          padding: const EdgeInsets.symmetric(horizontal: 16),
           child: Row(children: [
-            Icon(Icons.airplay_rounded, color: colors.primary, size: 26),
-            const SizedBox(width: 9),
-            const Expanded(
-                child: Text('PictrelMesh',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style:
-                        TextStyle(fontSize: 18, fontWeight: FontWeight.w700))),
+            Container(
+                width: 30,
+                height: 30,
+                decoration: BoxDecoration(
+                    color: colors.primary,
+                    borderRadius: BorderRadius.circular(8)),
+                child: Icon(Icons.present_to_all_outlined,
+                    size: 18, color: colors.onPrimary)),
+            const SizedBox(width: 12),
+            Expanded(
+                child: Row(children: [
+              const Flexible(
+                  child: Text('PictrelMesh',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          fontSize: 17, fontWeight: FontWeight.bold))),
+              if (live) ...[
+                const SizedBox(width: 12),
+                Semantics(
+                    liveRegion: true,
+                    child: StatusChip(paused ? '已暂停分享' : '正在分享',
+                        active: true, warning: paused, dot: true))
+              ]
+            ])),
+            adapterMenu(),
+            const SizedBox(width: 12),
+            widget.appearance,
+            const SizedBox(width: 12),
             IconButton(
                 onPressed: about,
                 tooltip: '关于与源码',
-                icon: const Icon(Icons.info_outline)),
-            if (state == 'home' || state == 'sharing') adapterMenu(),
-            widget.appearance,
-            if (state == 'home')
-              IconButton(
-                  tooltip: '服务器设置',
-                  icon: const Icon(Icons.settings_outlined),
-                  onPressed: () => openPage('profiles'))
+                icon: const Icon(Icons.info_outline))
           ])),
       const Divider(),
       Expanded(
-          child: Center(
-              child: SingleChildScrollView(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-                  child: ConstrainedBox(
-                      constraints:
-                          BoxConstraints(maxWidth: state == 'home' ? 520 : 468),
-                      child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            if (state == 'home')
-                              homePage()
-                            else if (state == 'profiles')
-                              profileList()
-                            else if (state == 'settings')
-                              settingsPage()
-                            else
-                              sessionPage(),
-                            if (error.isNotEmpty)
-                              Padding(
-                                  padding: const EdgeInsets.only(top: 16),
-                                  child: Semantics(
-                                      liveRegion: true,
-                                      child: Text(error,
-                                          style:
-                                              TextStyle(color: colors.error))))
-                          ]))))),
-      if (selected case final ServerProfile server
-          when state != 'settings' && state != 'profiles')
+          child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         Container(
+            width: narrow ? 76 : 96,
+            padding:
+                EdgeInsets.symmetric(horizontal: 8, vertical: short ? 6 : 16),
             decoration: BoxDecoration(
                 color: colors.surface,
-                border: Border(top: BorderSide(color: colors.outlineVariant))),
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            constraints: const BoxConstraints(minHeight: 48),
-            child: Row(children: [
-              Expanded(
-                  child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: state == 'home'
-                          ? serverSelector(server)
-                          : Padding(
-                              padding: const EdgeInsets.only(left: 8),
-                              child: Text('${server.name} · ${server.host}',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style:
-                                      TextStyle(fontSize: 13, color: muted))))),
-              const SizedBox(width: 8),
-              Tooltip(
-                  message: '仅供观看，键盘和鼠标由分享者操作',
-                  child: Row(mainAxisSize: MainAxisSize.min, children: [
-                    Icon(Icons.visibility_outlined, size: 16, color: muted),
-                    const SizedBox(width: 6),
-                    Text('仅供观看', style: TextStyle(color: muted, fontSize: 13)),
-                    const SizedBox(width: 8)
-                  ]))
-            ]))
+                border:
+                    Border(right: BorderSide(color: colors.outlineVariant))),
+            child: SingleChildScrollView(
+                child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                  nav(narrow ? '分享屏幕' : '分享', Icons.screen_share_outlined,
+                      !manage && !watching, () => home(false)),
+                  const SizedBox(height: 4),
+                  nav(narrow ? '观看屏幕' : '观看', Icons.ondemand_video_outlined,
+                      !manage && watching, () => home(true)),
+                  const SizedBox(height: 4),
+                  Tooltip(
+                      message: setup ? '请先保存服务器' : '服务器设置',
+                      child: nav('服务器', Icons.dns_outlined, manage,
+                          () => openPage('profiles')))
+                ]))),
+        Expanded(
+            child: Padding(
+                padding: EdgeInsets.symmetric(
+                    horizontal: wide ? 40 : 16,
+                    vertical: short
+                        ? 10
+                        : wide
+                            ? 32
+                            : 16),
+                child: content))
+      ])),
+      Container(
+          height: 40,
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          decoration: BoxDecoration(
+              color: colors.surface,
+              border: Border(top: BorderSide(color: colors.outlineVariant))),
+          child: Row(children: [
+            Expanded(
+                child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: server == null
+                        ? Text('请先添加服务器',
+                            style: TextStyle(color: muted, fontSize: 13))
+                        : idle
+                            ? serverSelector(server)
+                            : Text('${server.name} · ${server.host}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 13, color: muted)))),
+            const SizedBox(width: 8),
+            Tooltip(
+                message: '仅供观看，键盘和鼠标由分享者操作',
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                  Icon(Icons.visibility_outlined, size: 16, color: muted),
+                  const SizedBox(width: 6),
+                  Text('仅供观看', style: TextStyle(color: muted, fontSize: 13))
+                ]))
+          ]))
     ]));
   }
 }

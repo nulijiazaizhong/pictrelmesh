@@ -151,17 +151,17 @@ void main() {
     await tap(tester, find.byTooltip('切换服务器'));
     await tap(tester, find.text('添加服务器'));
     await add(tester, '广州', 'south.example.com', southKey);
-    await tap(tester, find.text('观看屏幕'));
-    await tester.enterText(find.byType(TextField), '123456789');
+    await tap(tester, find.text('观看'));
+    await tester.enterText(find.byType(TextField), '482-913 5076');
     await tap(tester, find.byTooltip('切换服务器'));
     await tester.tapAt(const Offset(4, 4));
     await tester.pumpAndSettle();
-    expect(find.text('123456789'), findsOneWidget);
+    expect(find.text('482 913 507'), findsOneWidget);
     await tap(tester, find.text('广州 · south.example.com'));
     await tap(tester, find.text('上海'));
     expect(find.text('请求观看'), findsOneWidget);
     expect(find.text('上海 · east.example.com'), findsOneWidget);
-    expect(find.text('123456789'), findsNothing);
+    expect(find.text('482 913 507'), findsNothing);
     expect(jsonDecode(config.readAsStringSync())['selected'], 0);
   });
 

@@ -1,6 +1,6 @@
 # PictrelMesh
 
-当前版本为 Windows 0.10.1、服务端和内置网页 0.3.4。浏览器和 Windows 客户端可互相分享和观看，支持同一个房间多人只读观看。自建服务器在一个进程内提供网页、设备注册、连接协商和中转。旧服务器仅支持单人，升级多人功能需同时更新服务端、客户端并刷新网页。
+当前版本为 Windows 0.10.2、服务端和内置网页 0.3.5。浏览器和 Windows 客户端可互相分享和观看，支持同一个房间多人只读观看。自建服务器在一个进程内提供网页、设备注册、连接协商和中转。旧服务器仅支持单人，升级多人功能需同时更新服务端、客户端并刷新网页。
 
 ## Windows 编解码显卡
 
@@ -14,7 +14,7 @@
 
 在首页或分享中打开「分享设置」，开启「游戏模式」并点击「应用」。普通模式的画质和帧率设置会保留，关闭游戏模式后恢复。建议分享单个高刷新率屏幕，使用一位观看者。每增加一位观看者，分享端会增加一路编码。
 
-- 低帧率锁定 1080p、30 FPS，高帧率锁定 1080p、60 FPS。保留源画面比例，不放大小尺寸画面。旧版低档 60 FPS 自动迁移到 30 FPS，高档 90 FPS 或未选档位的配置使用新高档 60 FPS。Windows 0.10.1 两端会同步锁定目标，观看端可切换线路，退出游戏模式时恢复原观看设置。网页或旧版观看端请手选 1080p 和对应的帧率。可继续使用 0.3.4 服务端。
+- 低帧率锁定 1080p、30 FPS，高帧率锁定 1080p、60 FPS。保留源画面比例，不放大小尺寸画面。旧版低档 60 FPS 自动迁移到 30 FPS，高档 90 FPS 或未选档位的配置使用新高档 60 FPS。Windows 0.10.2 两端会同步锁定目标，观看端可切换线路，退出游戏模式时恢复原观看设置。网页或旧版观看端请手选 1080p 和对应的帧率。服务端使用 0.3.5。
 - NVIDIA 显卡优先使用 NVENC P1 单遍编码。单屏同卡时先将 DXGI 画面复制到应用自己的显存纹理，再缩放和合成光标。相同码率下快速运动的细节可能减少。软编码回退、刷新率、游戏渲染负载和上行带宽都会影响实际帧率。30 和 60 FPS 的目标视频码率分别约为每路 5.0 和 7.1 Mbps。
 - Windows 游戏模式在单屏 DXGI + NVENC 显存路径下按显示器刷新周期等待新画面，等待时间受目标帧间隔限制。桌面和光标都没有更新时复用上一帧，约每半秒刷新一次，静止时帧率和码率会降低。观看端将尚未绘制的纹理更新合并，在 Flutter 渲染时读取最新帧。
 - 分享页的「观看」和观看端悬浮窗显示解码帧率。要看到每秒 60 个不同画面，游戏本身和显示器也需要达到 60 FPS 和 60 Hz。
@@ -51,11 +51,11 @@ docker compose logs pictrelmesh-server
 
 服务端镜像发布在 Docker Hub 的 `nulijiazaizhong/pictrelmesh-server`，Compose 会固定使用当前版本并在启动时检查更新。需要从源码构建时，可以在仓库根目录执行 `docker build -f deploy/Dockerfile -t pictrelmesh-server:local .`。
 
-使用预构建的离线包 `PictrelMesh-Docker-0.3.4-amd64.zip` 时，在解压目录直接运行以下命令。压缩包内的 Compose 与源码版共用服务名和卷名。
+使用预构建的离线包 `PictrelMesh-Docker-0.3.5-amd64.zip` 时，在解压目录直接运行以下命令。压缩包内的 Compose 与源码版共用服务名和卷名。
 
 ```sh
 docker load -i pictrelmesh-server.tar
-docker tag pictrelmesh-server:0.3.4 nulijiazaizhong/pictrelmesh-server:0.3.4
+docker tag pictrelmesh-server:0.3.5 nulijiazaizhong/pictrelmesh-server:0.3.5
 docker compose up -d --no-build --pull never
 docker compose logs pictrelmesh-server
 ```
@@ -150,14 +150,14 @@ docker compose logs --tail 20 pictrelmesh-server
 
 ## 使用 Windows 便携版
 
-1. 在 Windows 10/11 x64 解压整个 `PictrelMesh-0.10.1-Windows-x64.zip`，运行 `pictrelmesh.exe`。首次启动填写自定义名称、服务器地址和公钥。
+1. 在 Windows 10/11 x64 解压整个 `PictrelMesh-0.10.2-Windows-x64.zip`，运行 `pictrelmesh.exe`。首次启动填写自定义名称、服务器地址和公钥。
 2. 在「分享范围」里选择屏幕，点击「开始分享」，复制本次 9 位分享 ID 给对方。观看者选择「观看屏幕」，输入 ID 并点击「请求观看」。
 3. 手动审批时，分享者核对请求和屏幕范围后点击「允许观看」。画面包括所选屏幕上的窗口、通知和光标。单屏优先使用 DXGI 桌面复制，旋转屏幕、合并多屏或无法使用 DXGI 时使用 GDI。画面采用 H.264 编码，支持最高 3840×2160，目标帧率最高 144 FPS。观看端用滚轮缩放、拖动平移、F11 切换全屏、Esc 退出全屏。
 4. 观看者点击「退出观看」释放自己的名额。分享端点击「停止分享」、锁屏或关闭后，本次房间结束。应用只传输画面与必要的协议消息。
 
 ## 4K 高帧率兼容性
 
-Windows 0.8.1 和网页 0.3.4 在 4K 高帧率下使用 OpenH264 可识别的 H.264 Level 5.2 编码时间基准，并按目标帧率换算每帧的码率预算。实际拉帧仍按双方协商的 90、120 或 144 FPS 调度。新版 Windows 观看端也兼容旧版 NVENC 分享端输出的 Baseline Level 6.x 参数集。实际帧率取决于采集、编解码和网络性能。
+Windows 0.8.1 和网页 0.3.5 在 4K 高帧率下使用 OpenH264 可识别的 H.264 Level 5.2 编码时间基准，并按目标帧率换算每帧的码率预算。实际拉帧仍按双方协商的 90、120 或 144 FPS 调度。新版 Windows 观看端也兼容旧版 NVENC 分享端输出的 Baseline Level 6.x 参数集。实际帧率取决于采集、编解码和网络性能。
 
 ## 分享端硬件加速
 

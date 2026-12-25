@@ -1,4 +1,4 @@
-import {capture, render, secureLink} from './video.js';
+import {capture, delayLevel, render, secureLink} from './video.js';
 
 const ui = Object.fromEntries([...document.querySelectorAll('[id]')].map(element => [element.id, element]));
 const system = matchMedia('(prefers-color-scheme: dark)');
@@ -11,15 +11,25 @@ system.onchange = theme;
 ui.theme.onchange = () => {
   theme();
   try { localStorage.setItem('theme', ui.theme.value); }
-  catch { ui.notice.textContent = '浏览器无法保存主题。'; }
+  catch { notice().textContent = '浏览器无法保存主题。'; }
 };
 theme();
 ui.node.textContent = location.host;
 const base64 = sodium.base64_variants.ORIGINAL;
 let host = false, current;
+function notice() { return current ? ui.sessionNotice : ui.notice; }
+function groupId(value) { return value.replace(/\D/g, '').slice(0, 9).replace(/(\d{3})(?=\d)/g, '$1 '); }
+let toastTimer;
+function toast(message, duration = 3000) {
+  clearTimeout(toastTimer);
+  (document.fullscreenElement || document.body).append(ui.toast);
+  ui.toast.textContent = message;
+  ui.toast.hidden = false;
+  toastTimer = setTimeout(() => { ui.toast.hidden = true; }, duration);
+}
 const roomId = /^\/room\/(\d{9})\/?$/.exec(location.pathname)?.[1] || '';
 if (roomId) {
-  ui.code.value = roomId;
+  ui.code.value = groupId(roomId);
   ui.hint.textContent = '已识别房间链接，正在准备请求观看。';
 }
 
@@ -31,20 +41,32 @@ function mode(sharing) {
   host = sharing;
   ui.watch.setAttribute('aria-pressed', String(!host));
   ui.share.setAttribute('aria-pressed', String(host));
+  ui.title.textContent = host ? '验证分享权限' : '输入分享 ID';
+  ui.privacy.textContent = host ? '仅分享画面，键盘和鼠标由你操作。' : '无需登录。画面经端到端加密，服务器只转发密文。仅供观看。';
   ui.label.htmlFor = host ? 'token' : 'code';
   ui.label.textContent = host ? '分享令牌' : '分享 ID';
   ui.code.hidden = ui.code.disabled = host;
   ui.token.hidden = ui.token.disabled = !host;
   ui.token.value = '';
-  if (!host && roomId) ui.code.value = roomId;
-  ui.hint.textContent = host ? '验证后可选择屏幕、窗口或标签页。默认逐人批准。' : roomId ? '已识别房间链接，正在准备请求观看。' : '无需登录。输入对方的 9 位分享 ID，等待对方同意。';
+  if (!host && roomId) ui.code.value = groupId(roomId);
+  ui.hint.textContent = host ? '验证后可选择屏幕、窗口或标签页。默认逐人批准。' : roomId ? '已识别房间链接，正在准备请求观看。' : '输入对方发来的 9 位数字，对方允许后即可观看。';
   ui.submit.textContent = host ? '验证分享权限' : '请求观看';
-  ui.notice.textContent = '';
+  notice().textContent = '';
   (host ? ui.token : ui.code).focus();
 }
-ui.watch.onclick = () => mode(false);
-ui.share.onclick = () => mode(true);
-ui.code.oninput = () => ui.code.setCustomValidity('');
+ui.watch.onclick = () => {
+  if (current) finish();
+  mode(false);
+};
+ui.share.onclick = () => { if (!current) mode(true); };
+ui.code.oninput = event => {
+  let offset = groupId(ui.code.value.slice(0, ui.code.selectionStart)).length;
+  if (event.inputType === 'deleteContentForward' && (offset === 3 || offset === 7)) offset++;
+  ui.code.value = groupId(ui.code.value);
+  ui.code.setSelectionRange(offset, offset);
+  ui.notice.textContent = '';
+};
+ui.token.oninput = () => { ui.notice.textContent = ''; };
 ui.full.hidden = !(document.fullscreenEnabled || ui.viewer.requestFullscreen || matchMedia('(pointer: coarse)').matches);
 ui.full.onclick = async () => {
   if (document.fullscreenElement) {
@@ -57,33 +79,70 @@ ui.full.onclick = async () => {
       try { await ui.viewer.requestFullscreen({navigationUI: 'hide'}); }
       catch { await ui.viewer.requestFullscreen(); }
     }
-    try { await screen.orientation?.lock?.('landscape'); } catch { ui.notice.textContent = '浏览器未提供自动横屏，请旋转手机后继续观看。'; }
-  } catch { ui.notice.textContent = '当前浏览器无法进入全屏，请使用浏览器菜单进入全屏。'; }
+    try { await screen.orientation?.lock?.('landscape'); } catch { if (matchMedia('(orientation: portrait)').matches) toast('请旋转手机后继续观看。'); }
+  } catch { toast('当前浏览器无法进入全屏，请使用浏览器菜单进入全屏。'); }
 };
 document.onfullscreenchange = () => {
-  ui.full.textContent = document.fullscreenElement ? '退出全屏' : '横屏全屏';
+  ui.full.title = ui.full.ariaLabel = ui.full.querySelector('span').textContent = document.fullscreenElement ? '退出全屏' : '横屏全屏';
   if (!document.fullscreenElement) screen.orientation?.unlock?.();
 };
-async function copyText(value, button, fallback) {
+async function copyText(value, name) {
   try {
     await navigator.clipboard.writeText(value);
-    button.textContent = '已复制';
-  } catch { ui.notice.textContent = fallback; }
+    toast(`已复制${name}`, 1000);
+  } catch { notice().textContent = `请手动选中并复制${name}。`; }
 }
-ui.copy.onclick = () => copyText(ui.id.textContent.replaceAll(' ', ''), ui.copy, '请手动选中并复制分享 ID。');
-ui.copyLink.onclick = () => copyText(ui.link.textContent, ui.copyLink, '请手动选中并复制房间链接。');
+ui.copy.onclick = () => copyText(current.id, '分享 ID');
+ui.copyLink.onclick = ui.inviteCopy.onclick = () => copyText(ui.link.textContent, '网页链接');
 
 function state(title, detail, action = '') {
-  ui.entry.hidden = ui.modes.hidden = true;
+  const live = action === 'invite';
+  const setup = action === 'picker' || action === 'selection';
+  ui.entry.hidden = true;
+  ui.modes.hidden = !setup;
   ui.session.hidden = false;
+  ui.session.classList.toggle('sharing', live);
+  ui.progress.hidden = live;
+  ui.spinner.hidden = setup;
+  ui.steps.hidden = host;
   ui.state.textContent = title;
   ui.detail.textContent = detail;
-  ui.notice.textContent = '';
-  for (const id of ['picker', 'selection', 'invite', 'inviteLink', 'pause']) ui[id].hidden = action !== id;
-  ui.begin.hidden = action !== 'selection';
-  ui.stop.textContent = current.started ? '停止分享' : '取消';
+  ui.sessionNotice.textContent = '';
+  ui.picker.hidden = action !== 'picker';
+  ui.selection.hidden = ui.begin.hidden = action !== 'selection';
+  ui.invite.hidden = ui.inviteLink.hidden = ui.pause.hidden = ui.audience.hidden = ui.live.hidden = !live;
+  ui.stop.querySelector('span').textContent = current.started ? '停止分享' : '取消';
   ui.stop.classList.toggle('danger', !!current.started);
 }
+function progress(step) {
+  [...ui.steps.children].forEach((item, i) => {
+    item.className = `row tight ${i < step ? 'done' : i === step ? 'current' : ''}`;
+  });
+  ui.steps.firstElementChild.textContent = step ? '已连接节点' : '连接节点';
+  ui.state.textContent = ['正在连接节点', '等待分享者允许', '协商加密通道'][step];
+  ui.detail.textContent = step === 1 ? '对方允许后将自动显示画面。' : location.host;
+  clearInterval(current.timer);
+  if (step === 1) {
+    const start = performance.now();
+    const tick = () => countdown(ui.steps, start);
+    tick();
+    current.timer = setInterval(tick, 1000);
+  }
+}
+function countdown(row, start) {
+  const seconds = Math.max(0, 30 - Math.floor((performance.now() - start) / 1000));
+  row.querySelector('.ring').style.setProperty('--p', seconds / 30);
+  row.querySelector('.remaining, #remaining').textContent = `${seconds} 秒`;
+}
+function sharingStatus(room) {
+  const paused = room.paused;
+  ui.liveText.textContent = paused ? '分享已暂停' : '正在分享';
+  ui.live.className = paused ? 'chip warn' : 'chip ok';
+  ui.pause.querySelector('span').textContent = paused ? '继续分享' : '暂停分享';
+  ui.pause.querySelector('use').setAttribute('href', paused ? '#i-play' : '#i-pause');
+  ui.pause.classList.toggle('primary', paused);
+}
+
 function finish(reason = '') {
   const session = current;
   if (!session) return;
@@ -99,9 +158,12 @@ function finish(reason = '') {
   ui.previews.replaceChildren();
   if (document.fullscreenElement) document.exitFullscreen();
   ui.home.hidden = ui.entry.hidden = ui.modes.hidden = false;
-  ui.session.hidden = ui.viewer.hidden = true;
+  ui.session.hidden = ui.viewer.hidden = ui.live.hidden = ui.toast.hidden = true;
+  ui.session.classList.remove('sharing');
+  ui.viewer.classList.remove('paused');
+  (host ? ui.token : ui.code).focus();
   ui.token.value = ui.source.textContent = ui.id.textContent = ui.link.textContent = '';
-  ui.notice.textContent = reason;
+  notice().textContent = reason;
 }
 for (const option of ui.quality.options) ui.shareQuality.add(new Option(option.text));
 for (const option of ui.fps.options) ui.shareFps.add(new Option(option.text));
@@ -119,14 +181,14 @@ function restoreSettings() {
     const hasOption = (select, value) => [...select.options].some(option => option.value === value);
     if (!hasOption(ui.shareQuality, quality) || !hasOption(ui.shareFps, fps) ||
         !hasOption(ui.capacity, capacity) || typeof automatic !== 'boolean') {
-      ui.notice.textContent = '分享设置格式有误，已恢复默认值。';
+      notice().textContent = '分享设置格式有误，已恢复默认值。';
       return;
     }
     ui.shareQuality.value = quality;
     ui.shareFps.value = fps;
     ui.capacity.value = capacity;
     ui.automatic.checked = automatic;
-  } catch { ui.notice.textContent = '无法读取分享设置，已恢复默认值。'; }
+  } catch { notice().textContent = '无法读取分享设置，已恢复默认值。'; }
 }
 
 function settings() {
@@ -148,30 +210,48 @@ for (const control of [ui.shareQuality, ui.shareFps, ui.capacity, ui.automatic])
         quality: ui.shareQuality.value, fps: ui.shareFps.value,
         capacity: ui.capacity.value, automatic: ui.automatic.checked
       }));
-    } catch { ui.notice.textContent = '设置已应用，但浏览器无法保存。请检查网站存储权限。'; }
+    } catch { notice().textContent = '设置已应用，但浏览器无法保存。请检查网站存储权限。'; }
   };
+}
+function element(tag, className, text = '') {
+  const node = document.createElement(tag);
+  node.className = className;
+  node.textContent = text;
+  return node;
 }
 function updatePeople(room) {
   const now = performance.now();
   let watching = 0;
   for (const peer of room.peers.values()) {
+    if (!peer.ws) countdown(peer.row, peer.created);
     if (peer.joined === undefined) continue;
     watching++;
     const seconds = Math.floor((now - peer.joined) / 1000);
-    const duration = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60].map(n => String(n).padStart(2, '0')).join(':');
+    const duration = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+      .slice(seconds >= 3600 ? 0 : 1).map(n => String(n).padStart(2, '0')).join(':');
     const sample = peer.sample && now - peer.sample.time < 4000 ? peer.sample : null;
     const sent = peer.sent && now - peer.sent.time < 2000 ? peer.sent : null;
     const metrics = sample ?? sent;
-    const size = metrics ? `${metrics.width}×${metrics.height}` : '测量中';
+    const size = metrics ? `${metrics.width} × ${metrics.height}` : '—';
     const fps = metrics?.fps === undefined || metrics.fps === 65535 ? '测量中' : `${metrics.fps} FPS`;
-    const rtt = sample && sample.rtt !== 65535 ? `${sample.rtt} ms` : '—';
-    const video = room.paused ? '已暂停' : metrics ? `${sample ? '观看' : '发送'} ${size} · ${fps}` : '正在测量';
-    peer.metrics.textContent = `${video} · 延迟 ${rtt} · 观看 ${duration}`;
+    const rtt = sample && sample.rtt !== 65535 ? sample.rtt : undefined;
+    peer.status.textContent = room.paused ? '已暂停' : sample ? '观看' : '发送';
+    peer.status.className = room.paused ? 'chip warn' : 'chip ok';
+    peer.subtitle.textContent = `中转 · ${peer.codec || '准备编码'}`;
+    peer.metrics.hidden = room.paused;
+    const values = [size, fps, rtt === undefined ? '测量中' : `${rtt} ms`, duration];
+    peer.metrics.querySelectorAll('b').forEach((item, i) => {
+      item.textContent = values[i];
+      if (i === 2) item.dataset.delay = delayLevel(rtt);
+    });
   }
   const pending = room.peers.size - watching;
-  ui.count.textContent = `正在观看 ${watching} / ${ui.capacity.value}` + (pending ? ` · ${pending} 人等待中` : '');
+  const count = `正在观看 ${watching} / ${ui.capacity.value}` + (pending ? ` · ${pending} 人等待中` : '');
+  if (ui.count.textContent !== count) ui.count.textContent = count;
+  ui.empty.hidden = room.peers.size > 0;
   for (const option of ui.capacity.options) option.disabled = Number(option.value) < room.peers.size;
 }
+
 function removePeer(room, peer, error) {
   if (!room.peers.delete(peer.ticket)) return;
   clearTimeout(peer.timer);
@@ -179,23 +259,32 @@ function removePeer(room, peer, error) {
   peer.link?.close();
   if (peer.pair) sodium.memzero(peer.pair.privateKey);
   peer.row.remove();
-  if (error) ui.notice.textContent = `观看者 ${peer.id} · ${error}`;
+  if (error) notice().textContent = `观看者 ${peer.id} · ${error}`;
   updatePeople(room);
 }
 function invite(room, ticket, address) {
   if (room.peers.has(ticket)) return;
   if (room.peers.size >= Number(ui.capacity.value)) return room.ws.send(`full ${ticket}`);
-  const row = document.createElement('li');
-  const label = document.createElement('span');
-  const metrics = document.createElement('small');
-  const peer = {ticket, id: ++room.serial, row, metrics};
+  const row = element('li', 'aud-card pending');
+  const head = element('div', 'aud-head');
+  const label = element('div', 'grow');
+  const subtitle = element('small', '', '请求观看');
+  const status = element('span', 'chip');
+  const metrics = element('div', 'metrics');
+  const peer = {ticket, id: ++room.serial, row, metrics, status, subtitle, created: performance.now()};
   room.peers.set(ticket, peer);
-  label.textContent = `观看者 ${peer.id} · ${address}`;
-  label.append(metrics);
+  label.append(element('b', '', `观看者 ${peer.id} · ${address}`), subtitle);
+  head.append(element('span', 'avatar', peer.id), label);
+  row.append(head);
+  for (const name of ['分辨率', '帧率', '往返延迟', '观看时长']) {
+    const metric = element('div', 'metric');
+    metric.append(element('b', '', '—'), element('span', '', name));
+    metrics.append(metric);
+  }
   function button(title, action, style) {
     const button = document.createElement('button');
     button.textContent = title;
-    button.className = style;
+    button.className = `btn sm ${style}`;
     button.onclick = action;
     return button;
   }
@@ -208,8 +297,12 @@ function invite(room, ticket, address) {
     if (!room.peers.has(ticket) || peer.ws) return;
     clearTimeout(peer.timer);
     const fail = reason => removePeer(room, peer, reason);
-    row.replaceChildren(label, button('断开连接', () => removePeer(room, peer), 'danger'));
-    metrics.textContent = '正在连接…';
+    row.classList.remove('pending');
+    head.replaceChildren(head.firstElementChild, label, status, button('断开连接', () => removePeer(room, peer), 'danger-quiet'));
+    status.textContent = '连接中';
+    subtitle.textContent = '协商加密通道';
+    metrics.hidden = true;
+    row.replaceChildren(head, metrics);
     const ws = peer.ws = new WebSocket(room.ws.url);
     ws.binaryType = 'arraybuffer';
     const pair = peer.pair = sodium.crypto_kx_keypair();
@@ -232,10 +325,13 @@ function invite(room, ticket, address) {
     ws.onclose = () => fail(peer.joined === undefined ? '连接已取消或超时' : '');
   }
   ui.people.prepend(row);
+  ui.people.scrollTop = 0;
   if (ui.automatic.checked) allow();
   else {
-    metrics.textContent = '请求观看 · 30 秒后过期';
-    row.append(label, button('拒绝', deny, ''), button('允许观看', allow, 'primary'));
+    head.append(element('span', 'ring'), element('span', 'remaining small strong'));
+    const actions = element('div', 'actions row');
+    actions.append(button('拒绝', deny, ''), button('允许观看', allow, 'primary'));
+    row.append(actions);
     peer.timer = setTimeout(deny, 30000);
   }
   updatePeople(room);
@@ -247,8 +343,7 @@ ui.pause.onclick = () => {
   room.paused = !room.paused;
   for (const peer of room.peers.values()) peer.link?.refresh();
   for (const video of room.videos) video.srcObject.getVideoTracks()[0].enabled = !room.paused;
-  ui.state.textContent = room.paused ? '分享已暂停' : '正在分享';
-  ui.pause.textContent = room.paused ? '继续分享' : '暂停分享';
+  sharingStatus(room);
   updatePeople(room);
 };
 function release(video) {
@@ -289,6 +384,7 @@ function previews(session) {
     video.onresize();
     label.append(size);
     const remove = document.createElement('button');
+    remove.className = 'btn sm';
     remove.textContent = '移除';
     remove.setAttribute('aria-label', `移除${label.firstChild.textContent}`);
     remove.onclick = () => removeSource(session, video);
@@ -301,7 +397,7 @@ function begin() {
   const session = current;
   if (session.started || !session.videos.length || session.loading.length) return;
   session.started = true;
-  ui.source.textContent = `分享范围 · ${session.videos.map((v, i) => `${surface(v)} ${i + 1}`).join('、')}`;
+  ui.source.textContent = `仅供观看 · 分享范围 · ${session.videos.map((v, i) => `${surface(v)} ${i + 1}`).join('、')}`;
   state('正在生成分享 ID', '对方获准后才会收到画面。');
   session.ws.send('room');
 }
@@ -313,7 +409,7 @@ function busy(value) {
 
 async function pick(mode) {
   const session = current;
-  ui.notice.textContent = '';
+  notice().textContent = '';
   busy(true);
   try {
     const devices = navigator.mediaDevices;
@@ -332,7 +428,7 @@ async function pick(mode) {
       return video;
     });
     if (!streams.length || session.videos.length + streams.length > 64) {
-      ui.notice.textContent = streams.length ? '一次最多分享 64 项。' : '未获取到屏幕，请逐个添加。';
+      notice().textContent = streams.length ? '一次最多分享 64 项。' : '未获取到屏幕，请逐个添加。';
       return;
     }
     await Promise.all(session.loading.map(video => video.play()));
@@ -348,7 +444,7 @@ async function pick(mode) {
     else previews(session);
   } catch (error) {
     if (session !== current) return;
-    ui.notice.textContent = mode === 'all' ? '无法批量获取屏幕，请逐个添加。' :
+    notice().textContent = mode === 'all' ? '无法批量获取屏幕，请逐个添加。' :
       error.name === 'NotAllowedError' ? '已取消本次选择，可重新添加。' : '无法采集，请检查浏览器和系统的屏幕录制权限。';
   } finally {
     if (session === current) {
@@ -372,7 +468,7 @@ function signal(session, message) {
   switch (kind) {
     case 'error': return finish(message.slice(6));
     case 'authorized':
-      state('分享权限已验证', '请在 10 分钟内选择分享内容。对方获准后才会收到画面。', 'picker');
+      state('选择要分享的内容', '令牌已验证，10 分钟内有效。仅采集画面，不采集声音。', 'picker');
       restoreSettings();
       ui.controls.hidden = false;
       settings();
@@ -382,24 +478,23 @@ function signal(session, message) {
       const id = value;
       ui.id.textContent = id.match(/.{3}/g).join(' ');
       ui.link.textContent = roomUrl(id);
-      ui.copy.textContent = '复制 ID';
-      ui.copyLink.textContent = '复制链接';
-      state('正在分享', '发送房间链接或分享 ID，邀请对方观看。', 'invite');
+      state('正在分享', '', 'invite');
       session.id = id;
-      ui.pause.textContent = '暂停分享';
-      ui.pause.hidden = ui.audience.hidden = ui.inviteLink.hidden = false;
+      sharingStatus(session);
       session.timer = setInterval(() => updatePeople(session), 1000);
       updatePeople(session);
       return;
     }
     case 'request': return invite(session, value, key);
     case 'ready': {
+      progress(2);
       const fail = reason => { if (current === session) finish(reason); };
       session.link = secureLink(session.ws, false, session.pair, sodium.from_base64(value, base64), sodium.from_base64(key, base64), send => {
         ui.home.hidden = true;
         ui.viewer.hidden = ui.overlay.hidden = false;
         ui.videoStatus.textContent = '正在接收画面…';
         ui.retry.hidden = true;
+        ui.exit.focus({preventScroll: true});
         return render(ui, send, fail);
       });
       return;
@@ -411,16 +506,21 @@ ui.entry.onsubmit = event => {
   event.preventDefault();
   const id = ui.code.value.replace(/\s/g, '');
   if (!host && !/^\d{9}$/.test(id)) {
-    ui.code.setCustomValidity('请输入 9 位数字');
-    ui.code.reportValidity();
+    ui.notice.textContent = '请输入 9 位数字';
+    ui.code.focus();
+    return;
+  }
+  if (host && !ui.token.value) {
+    ui.notice.textContent = '请输入分享令牌';
+    ui.token.focus();
     return;
   }
   if (!isSecureContext) {
-    ui.notice.textContent = '请使用 HTTPS 打开本页，本地测试可使用 localhost。';
+    notice().textContent = '请使用 HTTPS 打开本页，本地测试可使用 localhost。';
     return;
   }
   if (host ? !window.VideoEncoder || !navigator.mediaDevices?.getDisplayMedia : !window.VideoDecoder) {
-    ui.notice.textContent = '当前浏览器缺少所需的视频功能，请使用新版桌面 Chrome 或 Edge。';
+    notice().textContent = '当前浏览器缺少所需的视频功能，请使用新版桌面 Chrome 或 Edge。';
     return;
   }
   const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
@@ -428,8 +528,10 @@ ui.entry.onsubmit = event => {
   const pair = host ? null : sodium.crypto_kx_keypair();
   const session = current = {ws, pair, peers: new Map(), serial: 0, paused: false, videos: [], loading: []};
   state(host ? '正在验证分享权限' : '已请求观看', host ? '正在连接服务器…' : '等待对方允许观看…');
+  if (!host) progress(0);
   ws.onopen = () => {
     if (current !== session) return;
+    if (!host) progress(1);
     ws.send(host ? `share ${ui.token.value}` : `view ${id} ${sodium.to_base64(pair.publicKey, base64)}`);
     ui.token.value = '';
   };
@@ -451,5 +553,5 @@ sodium.ready.then(() => {
   ui.submit.disabled = false;
   if (roomId && !host && !current) ui.entry.requestSubmit();
 }).catch(() => {
-  ui.notice.textContent = '加密组件加载失败，请刷新页面。';
+  notice().textContent = '加密组件加载失败，请刷新页面。';
 });
