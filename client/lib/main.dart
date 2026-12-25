@@ -1018,7 +1018,7 @@ class _HomeState extends State<Home> {
     super.dispose();
   }
 
-  static const appVersion = '0.10.3';
+  static const appVersion = '0.10.4';
   static const releaseUrl =
       'https://github.com/nulijiazaizhong/pictrelmesh/releases/tag/v$appVersion';
 

@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 已推送的 Windows 版本标签（例如 v0.10.3）
+        description: 已推送的 Windows 版本标签（例如 v0.10.4）
         required: true
         type: string
 
@@ -65,8 +65,37 @@ jobs:
           }
           Compress-Archive -Path "$dir/*" -DestinationPath "PictrelMesh-$env:VERSION-Windows-x64.zip"
 
-      - name: Publish Windows ZIP and corresponding source
+      - name: Build Windows installer with NSIS
+        run: |
+          $dir = (Resolve-Path 'client/build/windows/x64/runner/Release').Path
+          Get-ChildItem $dir -Recurse -Force | Sort-Object FullName -Descending | ForEach-Object {
+            $path = [IO.Path]::GetRelativePath($dir, $_.FullName).Replace('$', '$$')
+            $command = if ($_.PSIsContainer) { 'RMDir' } else { 'Delete' }
+            '{0} "$INSTDIR\{1}"' -f $command, $path
+          } | Set-Content client/build/uninstall-files.nsh -Encoding utf8BOM
+          $compiler = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          if (!(Test-Path $compiler)) { $compiler = (Get-Command makensis.exe).Source }
+          & $compiler /INPUTCHARSET UTF8 "/DVERSION=$env:VERSION" client/windows/installer.nsi
+
+      - name: Test installation and removal
+        run: |
+          $setup = ".\PictrelMesh-$env:VERSION-Windows-x64-Setup.exe"
+          $dir = "$env:LOCALAPPDATA\Programs\PictrelMesh"
+          $link = Join-Path ([Environment]::GetFolderPath('Programs')) 'PictrelMesh.lnk'
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\PictrelMesh'
+          if ((Start-Process $setup -ArgumentList '/S' -PassThru -Wait).ExitCode) { throw 'Install failed' }
+          if (!(Test-Path $link) -or (Get-ItemProperty $key).DisplayVersion -ne $env:VERSION) { throw 'Registration failed' }
+          $source = (Resolve-Path 'client/build/windows/x64/runner/Release').Path
+          Get-ChildItem $source -Recurse -File -Force | ForEach-Object {
+            $installed = Join-Path $dir ([IO.Path]::GetRelativePath($source, $_.FullName))
+            if ((Get-FileHash $installed).Hash -ne (Get-FileHash $_.FullName).Hash) { throw "File mismatch: $installed" }
+          }
+          if ((Start-Process "$dir\Uninstall.exe" -ArgumentList '/S' -PassThru -Wait).ExitCode) { throw 'Uninstall failed' }
+          if (Test-Path $dir, $link, $key | Where-Object { $_ }) { throw 'Uninstall left files or registration behind' }
+
+      - name: Publish installer, portable ZIP and corresponding source
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create $env:RELEASE_TAG "PictrelMesh-$env:VERSION-Windows-x64.zip" --verify-tag --latest --title "PictrelMesh Windows $env:VERSION" --notes 'Windows 10/11 x64 用户请解压完整 ZIP，运行 pictrelmesh.exe。本版源码见 Assets 下的 Source code。'
+          $base = "PictrelMesh-$env:VERSION-Windows-x64"
+          gh release create $env:RELEASE_TAG "$base-Setup.exe" "$base.zip" --verify-tag --latest --title "PictrelMesh Windows $env:VERSION" --notes 'Windows 10/11 x64 用户请下载 Setup.exe 安装，或解压便携版 ZIP 运行 pictrelmesh.exe。本版源码见 Assets 下的 Source code。'

@@ -1,6 +1,6 @@
 # PictrelMesh
 
-[Windows 0.10.3 便携版与源码](https://github.com/nulijiazaizhong/pictrelmesh/releases/tag/v0.10.3) · [服务端及内置网页 0.3.6 源码与 Compose](https://github.com/nulijiazaizhong/pictrelmesh/releases/tag/server-v0.3.6) · [Docker Hub](https://hub.docker.com/r/nulijiazaizhong/pictrelmesh-server)
+[Windows 0.10.4 安装包、便携版与源码](https://github.com/nulijiazaizhong/pictrelmesh/releases/tag/v0.10.4) · [服务端及内置网页 0.3.6 源码与 Compose](https://github.com/nulijiazaizhong/pictrelmesh/releases/tag/server-v0.3.6) · [Docker Hub](https://hub.docker.com/r/nulijiazaizhong/pictrelmesh-server)
 
 浏览器和 Windows 客户端可互相分享和观看，支持同一个房间多人只读观看。自建服务器在一个进程内提供网页、设备注册、连接协商和中转。旧服务器仅支持单人，升级多人功能需同时更新服务端、客户端并刷新网页。
 
@@ -138,9 +138,14 @@ docker compose logs --tail 20 pictrelmesh-server
 
 网页资源随 Rust 二进制一起编译，修改网页后需要重建服务端镜像。`server/web/libsodium.js` 和 `server/web/libsodium-wrappers.js` 分别来自 npm 包 `libsodium@0.8.2` 和 `libsodium-wrappers@0.8.2` 的 `dist/modules/`，许可见 `licenses/libsodium-js.txt`。
 
-## 使用 Windows 便携版
+## 使用 Windows 客户端
 
-1. 从 [Windows GitHub Release](https://github.com/nulijiazaizhong/pictrelmesh/releases/tag/v0.10.3) 下载 `PictrelMesh-0.10.3-Windows-x64.zip`，在 Windows 10/11 x64 解压整个压缩包，运行 `pictrelmesh.exe`。首次启动填写自定义名称、服务器地址和公钥。
+Windows 10/11 x64 用户可在 [GitHub Release](https://github.com/nulijiazaizhong/pictrelmesh/releases/tag/v0.10.4) 选择以下任一方式。
+
+- [下载安装包](https://github.com/nulijiazaizhong/pictrelmesh/releases/download/v0.10.4/PictrelMesh-0.10.4-Windows-x64-Setup.exe)，运行后按向导安装，从开始菜单启动 PictrelMesh。程序安装在 `%LOCALAPPDATA%\Programs\PictrelMesh`。升级前请先退出客户端。在 Windows 设置的「应用」中卸载时会保留 `%APPDATA%\PictrelMesh` 中的个人配置。
+- [下载便携版 ZIP](https://github.com/nulijiazaizhong/pictrelmesh/releases/download/v0.10.4/PictrelMesh-0.10.4-Windows-x64.zip)，解压整个压缩包，运行 `pictrelmesh.exe`。
+
+1. 首次启动填写自定义名称、服务器地址和公钥。
 2. 在「分享范围」里选择屏幕，点击「开始分享」，复制本次 9 位分享 ID 给对方。观看者选择「观看屏幕」，输入 ID 并点击「请求观看」。
 3. 手动审批时，分享者核对请求和屏幕范围后点击「允许观看」。画面包括所选屏幕上的窗口、通知和光标。单屏优先使用 DXGI 桌面复制，旋转屏幕、合并多屏或无法使用 DXGI 时使用 GDI。画面采用 H.264 编码，支持最高 3840×2160，目标帧率最高 144 FPS。观看端用滚轮缩放、拖动平移、F11 切换全屏、Esc 退出全屏。
 4. 观看者点击「退出观看」释放自己的名额。分享端点击「停止分享」、锁屏或关闭后，本次房间结束。应用只传输画面与必要的协议消息。
@@ -250,5 +255,5 @@ Windows CMake 会构建 Rust DLL 和复制运行库。输出目录为 `client/bu
 
 两端独立发布。先更新对应版本、锁文件、`NOTICE` 和本文下载链接，完成测试后将提交推送到 `main`。
 
-- **Windows** 同步更新 `client/pubspec.yaml`、`client/core/Cargo.toml` 和 `client/lib/main.dart` 的 `appVersion`。执行 `git push origin HEAD:refs/tags/v0.10.3`，将示例版本换成新版本。GitHub Actions 在 Windows Server 2022 上检查版本、运行 Flutter 分析和测试、编译原生 DLL 与客户端，将便携 ZIP 上传到同名 Release。若标签已推送但还没有发布，可在 Actions → Windows release → Run workflow 中选择 `main`，填入现有标签重新打包。
+- **Windows** 同步更新 `client/pubspec.yaml`、`client/core/Cargo.toml` 和 `client/lib/main.dart` 的 `appVersion`。执行 `git push origin HEAD:refs/tags/v0.10.4`，将示例版本换成新版本。GitHub Actions 在 Windows Server 2022 上检查版本、运行 Flutter 分析和测试、编译原生 DLL 与客户端，使用 NSIS 生成安装程序。安装、文件比对和卸载测试通过后，工作流将安装包和便携 ZIP 上传到同名 Release。若标签已推送但还没有发布，可在 Actions → Windows release → Run workflow 中选择 `main`，填入现有标签重新打包。
 - **服务端** 变更服务端、内置网页、共享协议或镜像构建依赖时，更新 `server/Cargo.toml` 和 `deploy/.env.example` 的版本。在已登录 Docker Hub 的本机用 PowerShell 7.4+ 运行 `pwsh -File deploy/publish-server.ps1`。脚本从 `origin/main` 对应的本地提交构建并启动 Linux amd64 镜像，核对源码链接，推送 `server-v<版本>` 标签。GitHub Actions 发布源码和 `compose.yml` 后，脚本将已验证的镜像推送到 Docker Hub 的 `latest`。仅更新客户端时只推送客户端标签。

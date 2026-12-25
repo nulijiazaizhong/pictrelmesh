@@ -1,4 +1,4 @@
-PictrelMesh client 0.10.3 / server 0.3.6 — modified 2026-12-25. Licensed under GNU AGPL v3. See LICENSE.
+PictrelMesh client 0.10.4 / server 0.3.6 — modified 2026-12-25. Licensed under GNU AGPL v3. See LICENSE.
 
 Based on RustDesk, RustDesk Server OSS and hbb_common by Purslane Ltd and contributors.
 https://github.com/rustdesk/rustdesk/tree/1.5.5 (c8fcee54fa301850cbe22190e0c2dc38ba4f67bf)
@@ -19,6 +19,6 @@ Windows includes the NVENC API 12.1 header from nv-codec-headers n12.1.14.0
 see licenses/nvEncodeAPI.txt). The optional encoder is provided by the NVIDIA driver.
 
 Corresponding source (ZIP or tar.gz) is available on GitHub Releases:
-https://github.com/nulijiazaizhong/pictrelmesh/releases/tag/v0.10.3
+https://github.com/nulijiazaizhong/pictrelmesh/releases/tag/v0.10.4
 https://github.com/nulijiazaizhong/pictrelmesh/releases/tag/server-v0.3.6
 See licenses/ and the Flutter license page for third-party notices.
