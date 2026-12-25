@@ -1,0 +1,27 @@
+name: Server source release
+
+on:
+  push:
+    tags: ['server-v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  source:
+    if: startsWith(github.ref, 'refs/tags/server-v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Publish Compose and corresponding source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -nE 's/^version = "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' server/Cargo.toml)
+          test -n "$version" && test "$GITHUB_REF_NAME" = "server-v$version" || exit 1
+          gh release create "$GITHUB_REF_NAME" deploy/compose.yml --verify-tag --latest=false \
+            --title "PictrelMesh Server $version" \
+            --notes '使用 Docker Compose 部署，compose.yml 跟随 Docker Hub 的 latest。需要构建本版镜像时，请下载 Assets 下的 Source code。'

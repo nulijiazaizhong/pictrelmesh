@@ -1,0 +1,65 @@
+name: Windows release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Verify client version
+        run: |
+          $version = (Select-String -Path client/pubspec.yaml -Pattern '^version: (\d+\.\d+\.\d+)$').Matches.Groups[1].Value
+          if (!$version -or $env:GITHUB_REF_NAME -cne "v$version" -or
+              !(Select-String -Path client/core/Cargo.toml -SimpleMatch "version = `"$version`"" -Quiet)) {
+            throw 'Tag must match the Flutter and Rust client versions'
+          }
+          "VERSION=$version" >> $env:GITHUB_ENV
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.5'
+      - name: Set up Rust and NASM
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustup toolchain install 1.89.0 --profile minimal
+          rustup override set 1.89.0
+          if (!(Get-Command nasm -ErrorAction SilentlyContinue)) {
+            choco install nasm --version=2.16.03 -y
+            "$env:ProgramFiles\NASM" >> $env:GITHUB_PATH
+          }
+      - name: Build and test client
+        working-directory: client
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          nasm -v
+          flutter config --enable-windows-desktop
+          flutter pub get --enforce-lockfile
+          flutter analyze
+          flutter test
+          flutter build windows --release
+
+      - name: Package Windows x64
+        run: |
+          $dir = 'client/build/windows/x64/runner/Release'
+          Copy-Item NOTICE, licenses -Destination $dir -Recurse
+          foreach ($file in 'pictrelmesh.exe', 'flutter_windows.dll', 'pictrelmesh_core.dll', 'msvcp140.dll', 'vcruntime140.dll', 'data/app.so', 'data/icudtl.dat', 'data/flutter_assets', 'LICENSE') {
+            if (!(Test-Path "$dir/$file")) { throw "Missing $file" }
+          }
+          Compress-Archive -Path "$dir/*" -DestinationPath "PictrelMesh-$env:VERSION-Windows-x64.zip"
+
+      - name: Publish Windows ZIP and corresponding source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create $env:GITHUB_REF_NAME "PictrelMesh-$env:VERSION-Windows-x64.zip" --verify-tag --latest --title "PictrelMesh Windows $env:VERSION" --notes 'Windows 10/11 x64 用户请解压完整 ZIP，运行 pictrelmesh.exe。本版源码见 Assets 下的 Source code。'

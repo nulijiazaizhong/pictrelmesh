@@ -59,14 +59,20 @@ void main() {
     expect(find.text('请输入 9 位分享 ID'), findsOneWidget);
   });
 
-  testWidgets('关于页显示 GitHub 地址，可复制、打开并查看对应源码位置', (tester) async {
-    const url = 'https://github.com/nulijiazaizhong/pictrelmesh';
+  testWidgets('关于页显示 GitHub Release 地址，可复制、打开并查看源码位置', (tester) async {
+    final version = File('pubspec.yaml')
+        .readAsLinesSync()
+        .singleWhere((line) => line.startsWith('version: '))
+        .split(' ')
+        .last;
+    final url =
+        'https://github.com/nulijiazaizhong/pictrelmesh/releases/tag/v$version';
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     var opened = false;
     String? copied;
     messenger.setMockMethodCallHandler(window, (call) async {
-      if (call.method == 'openRepository') return opened = true;
+      if (call.method == 'openRelease') return opened = call.arguments == url;
       return null;
     });
     messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
@@ -85,9 +91,9 @@ void main() {
     await tester.tap(find.byTooltip('关于与源码'));
     await tester.pumpAndSettle();
     expect(find.text(url), findsOneWidget);
-    expect(find.textContaining('PictrelMesh-source.zip'), findsOneWidget);
-    await tester.ensureVisible(find.text('打开 GitHub'));
-    await tester.tap(find.text('打开 GitHub'));
+    expect(find.textContaining('Source code'), findsOneWidget);
+    await tester.ensureVisible(find.text('打开 Release'));
+    await tester.tap(find.text('打开 Release'));
     await tester.pumpAndSettle();
     expect(opened, isTrue);
     await tester.tap(find.text('复制地址'));

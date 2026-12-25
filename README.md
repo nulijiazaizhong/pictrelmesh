@@ -1,6 +1,8 @@
 # PictrelMesh
 
-当前版本为 Windows 0.10.2、服务端和内置网页 0.3.5。浏览器和 Windows 客户端可互相分享和观看，支持同一个房间多人只读观看。自建服务器在一个进程内提供网页、设备注册、连接协商和中转。旧服务器仅支持单人，升级多人功能需同时更新服务端、客户端并刷新网页。
+[Windows 0.10.3 便携版与源码](https://github.com/nulijiazaizhong/pictrelmesh/releases/tag/v0.10.3) · [服务端及内置网页 0.3.6 源码与 Compose](https://github.com/nulijiazaizhong/pictrelmesh/releases/tag/server-v0.3.6) · [Docker Hub](https://hub.docker.com/r/nulijiazaizhong/pictrelmesh-server)
+
+浏览器和 Windows 客户端可互相分享和观看，支持同一个房间多人只读观看。自建服务器在一个进程内提供网页、设备注册、连接协商和中转。旧服务器仅支持单人，升级多人功能需同时更新服务端、客户端并刷新网页。
 
 ## Windows 编解码显卡
 
@@ -39,26 +41,14 @@
 
 ## 在 Linux x64 上部署
 
-准备 Git、Docker Engine 和 Docker Compose v2 或更新版本。首次部署可直接克隆本仓库并拉取 Docker Hub 镜像。
+推荐使用 Docker Engine 和 Docker Compose v2 或更新版本。从[服务端 GitHub Release](https://github.com/nulijiazaizhong/pictrelmesh/releases/tag/server-v0.3.6) 下载 `Source code`，解压后进入 `deploy` 目录。只需默认配置时，也可单独下载该页的 `compose.yml`，在其所在目录执行以下命令。
 
 ```sh
-git clone https://github.com/nulijiazaizhong/pictrelmesh.git
-cd pictrelmesh/deploy
-docker compose pull
 docker compose up -d
 docker compose logs pictrelmesh-server
 ```
 
-服务端镜像发布在 Docker Hub 的 `nulijiazaizhong/pictrelmesh-server`，Compose 会固定使用当前版本并在启动时检查更新。需要从源码构建时，可以在仓库根目录执行 `docker build -f deploy/Dockerfile -t pictrelmesh-server:local .`。
-
-使用预构建的离线包 `PictrelMesh-Docker-0.3.5-amd64.zip` 时，在解压目录直接运行以下命令。压缩包内的 Compose 与源码版共用服务名和卷名。
-
-```sh
-docker load -i pictrelmesh-server.tar
-docker tag pictrelmesh-server:0.3.5 nulijiazaizhong/pictrelmesh-server:0.3.5
-docker compose up -d --no-build --pull never
-docker compose logs pictrelmesh-server
-```
+Compose 每次执行 `up -d` 都会检查并拉取 `nulijiazaizhong/pictrelmesh-server:latest`。升级已有部署时，在原目录更新 `compose.yml` 并保留 `.env` 和数据卷。需要自行构建对应版本时，在解压后的源码根目录执行 `docker build -f deploy/Dockerfile -t pictrelmesh-server:local .`。
 
 日志中找到 `Public key` 并复制完整 Base64 公钥。给双方提供同一个可达域名或 IPv4 和公钥，第一次配置时通过可信渠道核对。公网部署在防火墙、安全组和路由器上按需放行下表中的流量。仅在局域网内使用时可限制来源网段。
 
@@ -150,7 +140,7 @@ docker compose logs --tail 20 pictrelmesh-server
 
 ## 使用 Windows 便携版
 
-1. 在 Windows 10/11 x64 解压整个 `PictrelMesh-0.10.2-Windows-x64.zip`，运行 `pictrelmesh.exe`。首次启动填写自定义名称、服务器地址和公钥。
+1. 从 [Windows GitHub Release](https://github.com/nulijiazaizhong/pictrelmesh/releases/tag/v0.10.3) 下载 `PictrelMesh-0.10.3-Windows-x64.zip`，在 Windows 10/11 x64 解压整个压缩包，运行 `pictrelmesh.exe`。首次启动填写自定义名称、服务器地址和公钥。
 2. 在「分享范围」里选择屏幕，点击「开始分享」，复制本次 9 位分享 ID 给对方。观看者选择「观看屏幕」，输入 ID 并点击「请求观看」。
 3. 手动审批时，分享者核对请求和屏幕范围后点击「允许观看」。画面包括所选屏幕上的窗口、通知和光标。单屏优先使用 DXGI 桌面复制，旋转屏幕、合并多屏或无法使用 DXGI 时使用 GDI。画面采用 H.264 编码，支持最高 3840×2160，目标帧率最高 144 FPS。观看端用滚轮缩放、拖动平移、F11 切换全屏、Esc 退出全屏。
 4. 观看者点击「退出观看」释放自己的名额。分享端点击「停止分享」、锁屏或关闭后，本次房间结束。应用只传输画面与必要的协议消息。
@@ -229,7 +219,7 @@ Windows 0.8.0 会尝试加载 NVIDIA 驱动自带的 `nvEncodeAPI64.dll`（NVENC
 
 - 通过 `docker compose ps` 和 `docker compose logs -f` 查看状态。正常断开后会记录转发字节数。共享 ID 生成失败时检查公钥和第一端口的 UDP 转发，直连可用但中转失败时检查第二端口的 TCP 转发。
 - 命名卷 `mesh-data` 挂载在 `/data`，包含 `server.key` 及最近 1024 个已经用过的临时注册公钥。在线地址、待确认请求和会话密钥仅存在内存。保管好数据卷，服务器私钥只应留在受保护的服务器或备份中。更换卷会导致公钥变化。
-- 升级前停止服务并备份命名卷，恢复时将卷还原到同一 Compose 项目。保持项目名（默认取自目录名）一致。可以用 `docker compose -p <原项目名>` 指定。更新源文件后重新构建，或加载新版离线镜像并使用随附 Compose。普通停服使用 `docker compose down`，`-v` 会删除数据卷。
+- 升级前停止服务并备份命名卷，恢复时将卷还原到同一 Compose 项目。保持项目名（默认取自目录名）一致。可以用 `docker compose -p <原项目名>` 指定。使用新版 Compose 执行 `docker compose up -d`。普通停服使用 `docker compose down`，`-v` 会删除数据卷。
 - 本版本为自建场景设计。服务器公钥用于确认服务器身份，持有公钥的使用者都能申请注册。建议仅允许需要使用的网络访问。涉及跨网络的部署，应使用实际的两台设备验证直连与强制中转。
 
 ## 从源码构建客户端
@@ -252,4 +242,13 @@ Windows CMake 会构建 Rust DLL 和复制运行库。输出目录为 `client/bu
 
 ## 源码与许可
 
-项目使用 GNU AGPL-3.0。上游版本与改动见 `NOTICE`，许可见 `LICENSE` 和 `licenses/`。PictrelMesh 在 RustDesk 消息基础上扩展了只读授权和配对流程，请配套使用本项目客户端和服务端。客户端右上角「关于与源码」可打开 [GitHub 源码仓库](https://github.com/nulijiazaizhong/pictrelmesh) 或复制地址。与当前客户端对应的源码在便携包内的 `PictrelMesh-source.zip`。Docker 镜像通过 `http://服务器地址:基础端口/source.tar.gz` 提供构建时的源码归档，使用公开的 HTTP 下载。修改再发布时同步维护 `.dockerignore` 的源码清单、归档内容和获取入口，确保包含对应版本的完整源码与构建文件。
+项目使用 GNU AGPL-3.0。上游版本与改动见 `NOTICE`，许可见 `LICENSE` 和 `licenses/`。PictrelMesh 在 RustDesk 消息基础上扩展了只读授权和配对流程，请配套使用本项目客户端和服务端。
+
+在 Windows「关于与源码」中点击「打开 Release」，或在网页页脚点击「本版源码」，进入对应版本的 [GitHub Releases](https://github.com/nulijiazaizhong/pictrelmesh/releases)。选择 **Assets → Source code (zip)** 或 **Source code (tar.gz)** 即可下载该提交的完整仓库。旧的 `/source.tar.gz` 地址会跳转到当前服务端的 Release。自行修改并分发时，请将源码入口指向自己的对应版本。
+
+## 发布新版本
+
+两端独立发布。先更新对应版本、锁文件、`NOTICE` 和本文下载链接，完成测试后将提交推送到 `main`。
+
+- **Windows** 同步更新 `client/pubspec.yaml`、`client/core/Cargo.toml` 和 `client/lib/main.dart` 的 `appVersion`。执行 `git push origin HEAD:refs/tags/v0.10.3`，将示例版本换成新版本。GitHub Actions 在 Windows Server 2022 上检查版本、运行 Flutter 分析和测试、编译原生 DLL 与客户端，将便携 ZIP 上传到同名 Release。
+- **服务端** 变更服务端、内置网页、共享协议或镜像构建依赖时，更新 `server/Cargo.toml` 和 `deploy/.env.example` 的版本。在已登录 Docker Hub 的本机用 PowerShell 7.4+ 运行 `pwsh -File deploy/publish-server.ps1`。脚本从 `origin/main` 对应的本地提交构建并启动 Linux amd64 镜像，核对源码链接，推送 `server-v<版本>` 标签。GitHub Actions 发布源码和 `compose.yml` 后，脚本将已验证的镜像推送到 Docker Hub 的 `latest`。仅更新客户端时只推送客户端标签。

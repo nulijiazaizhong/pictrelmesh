@@ -1018,35 +1018,31 @@ class _HomeState extends State<Home> {
     super.dispose();
   }
 
-  String get source {
-    if (savedHost.isEmpty) return '便携包内的 PictrelMesh-source.zip';
-    final address = savedHost.contains(':') ? savedHost : '$savedHost:21116';
-    return '客户端 · 便携包内的 PictrelMesh-source.zip\n服务端 · http://$address/source.tar.gz';
-  }
-
-  static const repository = 'https://github.com/nulijiazaizhong/pictrelmesh';
+  static const appVersion = '0.10.3';
+  static const releaseUrl =
+      'https://github.com/nulijiazaizhong/pictrelmesh/releases/tag/v$appVersion';
 
   void about() => showDialog<void>(
       context: context,
       builder: (context) => AlertDialog(
               scrollable: true,
-              title: const Text('PictrelMesh  0.10.2'),
+              title: const Text('PictrelMesh  $appVersion'),
               content: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const Text(
                         '基于 RustDesk 与 RustDesk Server OSS 二次开发。\n本项目采用 GNU AGPL-3.0 许可。'),
                     const SizedBox(height: 18),
-                    const Text('GitHub 源码仓库',
+                    const Text('GitHub Release 源码',
                         style: TextStyle(fontWeight: FontWeight.w600)),
                     const SizedBox(height: 4),
-                    SelectableText(repository,
+                    SelectableText(releaseUrl,
                         style: TextStyle(color: colors.primary)),
                     Wrap(spacing: 8, children: [
                       TextButton.icon(
                           onPressed: () async {
                             final opened = await window
-                                .invokeMethod<bool>('openRepository');
+                                .invokeMethod<bool>('openRelease', releaseUrl);
                             if (opened != true && context.mounted) {
                               ScaffoldMessenger.of(context).showSnackBar(
                                   const SnackBar(
@@ -1054,15 +1050,15 @@ class _HomeState extends State<Home> {
                             }
                           },
                           icon: const Icon(Icons.open_in_new, size: 17),
-                          label: const Text('打开 GitHub')),
+                          label: const Text('打开 Release')),
                       TextButton.icon(
                           onPressed: () async {
                             await Clipboard.setData(
-                                const ClipboardData(text: repository));
+                                const ClipboardData(text: releaseUrl));
                             if (context.mounted) {
                               ScaffoldMessenger.of(context).showSnackBar(
                                   const SnackBar(
-                                      content: Text('已复制 GitHub 地址'),
+                                      content: Text('已复制 Release 地址'),
                                       duration: Duration(seconds: 2)));
                             }
                           },
@@ -1070,7 +1066,7 @@ class _HomeState extends State<Home> {
                           label: const Text('复制地址')),
                     ]),
                     const SizedBox(height: 8),
-                    SelectableText('当前版本对应源码\n$source',
+                    Text('在 Release 的 Assets 中选择 Source code 下载本版源码。',
                         style: TextStyle(fontSize: 13, color: muted)),
                   ]),
               actions: [

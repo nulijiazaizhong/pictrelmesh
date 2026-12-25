@@ -89,9 +89,13 @@ bool FlutterWindow::OnCreate() {
       if (const auto* mode = std::get_if<std::string>(call.arguments())) {
         SetThemeMode(*mode);
       }
-    } else if (call.method_name() == "openRepository") {
-      const auto opened = ShellExecuteW(hwnd, L"open",
-          L"https://github.com/nulijiazaizhong/pictrelmesh", nullptr, nullptr, SW_SHOWNORMAL);
+    } else if (call.method_name() == "openRelease") {
+      const auto* url = std::get_if<std::string>(call.arguments());
+      if (!url || url->rfind("https://github.com/nulijiazaizhong/pictrelmesh/releases/tag/v", 0) != 0) {
+        result->Error("release", "Invalid release URL");
+        return;
+      }
+      const auto opened = ShellExecuteA(hwnd, "open", url->c_str(), nullptr, nullptr, SW_SHOWNORMAL);
       result->Success(flutter::EncodableValue(reinterpret_cast<INT_PTR>(opened) > 32));
       return;
     } else if (call.method_name() == "displays") {

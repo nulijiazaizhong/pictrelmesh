@@ -38,12 +38,17 @@ pub fn is_room_path(path: &[u8]) -> bool {
     room.len() == 9 && room.iter().all(u8::is_ascii_digit)
 }
 
+pub const SERVER_RELEASE: &str = concat!(
+    "https://github.com/nulijiazaizhong/pictrelmesh/releases/tag/server-v",
+    env!("CARGO_PKG_VERSION")
+);
+
 pub fn asset(path: &[u8]) -> Option<(&'static str, &'static [u8])> {
+    static INDEX: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        include_str!("../web/index.html").replace("{{SERVER_RELEASE}}", SERVER_RELEASE)
+    });
     Some(match path {
-        b"/" | b"/index.html" => (
-            "text/html; charset=utf-8",
-            include_bytes!("../web/index.html"),
-        ),
+        b"/" | b"/index.html" => ("text/html; charset=utf-8", INDEX.as_bytes()),
         b"/icon.svg" => ("image/svg+xml", include_bytes!("../web/icon.svg")),
         b"/app.css" => ("text/css", include_bytes!("../web/app.css")),
         b"/app.js" => ("text/javascript", include_bytes!("../web/app.js")),
@@ -356,6 +361,13 @@ mod tests {
             assert!(server.peers.lock().unwrap().is_empty());
         }
         Ok(())
+    }
+
+    #[test]
+    fn source_link_matches_the_server_release() {
+        let (_, html) = asset(b"/").unwrap();
+        let html = std::str::from_utf8(html).unwrap();
+        assert!(html.contains(&format!("href=\"{SERVER_RELEASE}\"")));
     }
 
     #[test]

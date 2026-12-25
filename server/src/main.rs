@@ -159,11 +159,9 @@ async fn serve_http(mut socket: tokio::net::TcpStream) -> Result<()> {
         let header = format!("HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'\r\nConnection: close\r\n\r\n", body.len());
         socket.write_all(header.as_bytes()).await?;
         socket.write_all(body).await?;
-    } else if request[..used].starts_with(b"GET /source.tar.gz HTTP/1.") {
-        let mut file = tokio::fs::File::open("/usr/share/doc/pictrelmesh/source.tar.gz").await?;
-        let size = file.metadata().await?.len();
-        socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/gzip\r\nContent-Disposition: attachment; filename=PictrelMesh-source.tar.gz\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n").as_bytes()).await?;
-        tokio::io::copy(&mut file, &mut socket).await?;
+    } else if path == b"/source.tar.gz" {
+        let location = web::SERVER_RELEASE;
+        socket.write_all(format!("HTTP/1.1 302 Found\r\nLocation: {location}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).await?;
     } else {
         socket
             .write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
