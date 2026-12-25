@@ -32,7 +32,7 @@ void main() {
                 stats: stats,
                 preferredRoute: 0,
                 quality: 2,
-                targetFps: 30,
+                targetFps: 60,
                 onChange: (r, q, f) => chosen = (r, q, f)))));
     for (final text in [
       '直连',
@@ -49,17 +49,17 @@ void main() {
     expect(find.text('83 ms'), findsOneWidget);
     await tester.tap(find.text('中转'));
     await tester.pumpAndSettle();
-    expect(chosen, (2, 2, 30));
+    expect(chosen, (2, 2, 60));
     await tester.tap(find.byTooltip('调整画质'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('均衡'));
     await tester.pumpAndSettle();
-    expect(chosen, (0, 1, 30));
+    expect(chosen, (0, 1, 60));
     await tester.tap(find.byTooltip('调整画质'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('4K'));
     await tester.pumpAndSettle();
-    expect(chosen, (0, 4, 30));
+    expect(chosen, (0, 4, 60));
     await tester.tap(find.byTooltip('调整帧率'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('144 FPS'));

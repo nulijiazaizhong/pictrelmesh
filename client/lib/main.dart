@@ -294,7 +294,7 @@ class _HomeState extends State<Home> {
   int generation = 0;
   bool showPanel = true;
   String metrics = '';
-  int preferredRoute = 0, quality = 2, targetFps = 30;
+  int preferredRoute = 0, quality = 2, targetFps = 60;
   int? textureId;
   double? aspect;
   Timer? timer;

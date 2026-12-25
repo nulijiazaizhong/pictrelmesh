@@ -128,7 +128,7 @@ impl Default for Preferences {
             route: 0,
             adapter: 0,
             game: None,
-            preset: Preset::new(2, 30).unwrap(),
+            preset: Preset::new(2, 60).unwrap(),
             screen: 0,
         }
     }
