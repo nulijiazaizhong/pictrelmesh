@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'appearance.dart';
 import 'engine.dart';
 import 'stream_panel.dart';
+import 'updates.dart';
 
 class ShareScreen {
   const ShareScreen(
@@ -1018,9 +1019,7 @@ class _HomeState extends State<Home> {
     super.dispose();
   }
 
-  static const appVersion = '0.10.4';
-  static const releaseUrl =
-      'https://github.com/nulijiazaizhong/pictrelmesh/releases/tag/v$appVersion';
+  static const releaseUrl = '$releasesUrl/tag/v$appVersion';
 
   void about() => showDialog<void>(
       context: context,
@@ -1030,6 +1029,8 @@ class _HomeState extends State<Home> {
               content: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    const UpdateCheck(),
+                    const SizedBox(height: 16),
                     const Text(
                         '基于 RustDesk 与 RustDesk Server OSS 二次开发。\n本项目采用 GNU AGPL-3.0 许可。'),
                     const SizedBox(height: 18),

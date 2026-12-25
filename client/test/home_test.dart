@@ -91,6 +91,7 @@ void main() {
     await tester.tap(find.byTooltip('关于与源码'));
     await tester.pumpAndSettle();
     expect(find.text(url), findsOneWidget);
+    expect(find.text('检查更新').hitTestable(), findsOneWidget);
     expect(find.textContaining('Source code'), findsOneWidget);
     await tester.ensureVisible(find.text('打开 Release'));
     await tester.tap(find.text('打开 Release'));
