@@ -39,19 +39,23 @@
 
 ## 在 Linux x64 上部署
 
-准备 Git、Docker Engine 和 Docker Compose v2 或更新版本。首次部署可直接克隆本仓库并构建镜像。
+准备 Git、Docker Engine 和 Docker Compose v2 或更新版本。首次部署可直接克隆本仓库并拉取 Docker Hub 镜像。
 
 ```sh
 git clone https://github.com/nulijiazaizhong/pictrelmesh.git
 cd pictrelmesh/deploy
-docker compose up -d --build
+docker compose pull
+docker compose up -d
 docker compose logs pictrelmesh-server
 ```
+
+服务端镜像发布在 Docker Hub 的 `nulijiazaizhong/pictrelmesh-server`，Compose 会固定使用当前版本并在启动时检查更新。需要从源码构建时，可以在仓库根目录执行 `docker build -f deploy/Dockerfile -t pictrelmesh-server:local .`。
 
 使用预构建的离线包 `PictrelMesh-Docker-0.3.4-amd64.zip` 时，在解压目录直接运行以下命令。压缩包内的 Compose 与源码版共用服务名和卷名。
 
 ```sh
 docker load -i pictrelmesh-server.tar
+docker tag pictrelmesh-server:0.3.4 nulijiazaizhong/pictrelmesh-server:0.3.4
 docker compose up -d --no-build --pull never
 docker compose logs pictrelmesh-server
 ```
