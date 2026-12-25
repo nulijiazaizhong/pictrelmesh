@@ -25,8 +25,8 @@ git archive --format=tar $commit | docker build --platform linux/amd64 --load -f
 $container = docker run -d --rm -p 127.0.0.1::21116 "${image}:$version"
 try {
     $address = docker port $container 21116/tcp
-    $home = Invoke-WebRequest "http://$address/" -TimeoutSec 10 -MaximumRetryCount 3 -RetryIntervalSec 1
-    if (!$home.Content.Contains("href=`"$release`"")) { throw 'Server source link mismatch' }
+    $page = Invoke-WebRequest "http://$address/" -TimeoutSec 10 -MaximumRetryCount 3 -RetryIntervalSec 1
+    if (!$page.Content.Contains("href=`"$release`"")) { throw 'Server source link mismatch' }
 } finally {
     docker stop $container
 }
