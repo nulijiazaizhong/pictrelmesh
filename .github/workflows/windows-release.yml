@@ -4,23 +4,30 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 已推送的 Windows 版本标签（例如 v0.10.3）
+        required: true
+        type: string
 
 permissions:
   contents: write
 
 jobs:
   windows:
-    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: windows-2022
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.sha }}
           persist-credentials: false
 
       - name: Verify client version
         run: |
           $version = (Select-String -Path client/pubspec.yaml -Pattern '^version: (\d+\.\d+\.\d+)$').Matches.Groups[1].Value
-          if (!$version -or $env:GITHUB_REF_NAME -cne "v$version" -or
+          if (!$version -or $env:RELEASE_TAG -cne "v$version" -or
               !(Select-String -Path client/core/Cargo.toml -SimpleMatch "version = `"$version`"" -Quiet)) {
             throw 'Tag must match the Flutter and Rust client versions'
           }
@@ -62,4 +69,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create $env:GITHUB_REF_NAME "PictrelMesh-$env:VERSION-Windows-x64.zip" --verify-tag --latest --title "PictrelMesh Windows $env:VERSION" --notes 'Windows 10/11 x64 用户请解压完整 ZIP，运行 pictrelmesh.exe。本版源码见 Assets 下的 Source code。'
+          gh release create $env:RELEASE_TAG "PictrelMesh-$env:VERSION-Windows-x64.zip" --verify-tag --latest --title "PictrelMesh Windows $env:VERSION" --notes 'Windows 10/11 x64 用户请解压完整 ZIP，运行 pictrelmesh.exe。本版源码见 Assets 下的 Source code。'

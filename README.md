@@ -250,5 +250,5 @@ Windows CMake 会构建 Rust DLL 和复制运行库。输出目录为 `client/bu
 
 两端独立发布。先更新对应版本、锁文件、`NOTICE` 和本文下载链接，完成测试后将提交推送到 `main`。
 
-- **Windows** 同步更新 `client/pubspec.yaml`、`client/core/Cargo.toml` 和 `client/lib/main.dart` 的 `appVersion`。执行 `git push origin HEAD:refs/tags/v0.10.3`，将示例版本换成新版本。GitHub Actions 在 Windows Server 2022 上检查版本、运行 Flutter 分析和测试、编译原生 DLL 与客户端，将便携 ZIP 上传到同名 Release。
+- **Windows** 同步更新 `client/pubspec.yaml`、`client/core/Cargo.toml` 和 `client/lib/main.dart` 的 `appVersion`。执行 `git push origin HEAD:refs/tags/v0.10.3`，将示例版本换成新版本。GitHub Actions 在 Windows Server 2022 上检查版本、运行 Flutter 分析和测试、编译原生 DLL 与客户端，将便携 ZIP 上传到同名 Release。若标签已推送但还没有发布，可在 Actions → Windows release → Run workflow 中选择 `main`，填入现有标签重新打包。
 - **服务端** 变更服务端、内置网页、共享协议或镜像构建依赖时，更新 `server/Cargo.toml` 和 `deploy/.env.example` 的版本。在已登录 Docker Hub 的本机用 PowerShell 7.4+ 运行 `pwsh -File deploy/publish-server.ps1`。脚本从 `origin/main` 对应的本地提交构建并启动 Linux amd64 镜像，核对源码链接，推送 `server-v<版本>` 标签。GitHub Actions 发布源码和 `compose.yml` 后，脚本将已验证的镜像推送到 Docker Hub 的 `latest`。仅更新客户端时只推送客户端标签。
