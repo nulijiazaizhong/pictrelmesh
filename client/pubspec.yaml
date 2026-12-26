@@ -1,7 +1,7 @@
 name: pictrelmesh
 description: "PictrelMesh 屏幕分享"
 publish_to: 'none'
-version: 0.10.5
+version: 0.10.6
 
 environment:
   sdk: ^3.5.4

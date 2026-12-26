@@ -1,6 +1,6 @@
 # PictrelMesh
 
-[Windows 0.10.5 安装包、便携版与源码](https://github.com/nulijiazaizhong/pictrelmesh/releases/tag/v0.10.5) · [服务端及内置网页 0.3.6 源码与 Compose](https://github.com/nulijiazaizhong/pictrelmesh/releases/tag/server-v0.3.6) · [Docker Hub](https://hub.docker.com/r/nulijiazaizhong/pictrelmesh-server)
+[Windows 0.10.6 安装包、便携版与源码](https://github.com/nulijiazaizhong/pictrelmesh/releases/tag/v0.10.6) · [服务端及内置网页 0.3.6 源码与 Compose](https://github.com/nulijiazaizhong/pictrelmesh/releases/tag/server-v0.3.6) · [Docker Hub](https://hub.docker.com/r/nulijiazaizhong/pictrelmesh-server)
 
 浏览器和 Windows 客户端可互相分享和观看，支持同一个房间多人只读观看。自建服务器在一个进程内提供网页、设备注册、连接协商和中转。旧服务器仅支持单人，升级多人功能需同时更新服务端、客户端并刷新网页。
 
@@ -140,10 +140,10 @@ docker compose logs --tail 20 pictrelmesh-server
 
 ## 使用 Windows 客户端
 
-Windows 10/11 x64 用户可在 [GitHub Release](https://github.com/nulijiazaizhong/pictrelmesh/releases/tag/v0.10.5) 选择以下任一方式。
+Windows 10/11 x64 用户可在 [GitHub Release](https://github.com/nulijiazaizhong/pictrelmesh/releases/tag/v0.10.6) 选择以下任一方式。
 
-- [下载安装包](https://github.com/nulijiazaizhong/pictrelmesh/releases/download/v0.10.5/PictrelMesh-0.10.5-Windows-x64-Setup.exe)，运行后按向导安装，从开始菜单启动 PictrelMesh。程序安装在 `%LOCALAPPDATA%\Programs\PictrelMesh`。升级前请先退出客户端。在 Windows 设置的「应用」中卸载时会保留 `%APPDATA%\PictrelMesh` 中的个人配置。
-- [下载便携版 ZIP](https://github.com/nulijiazaizhong/pictrelmesh/releases/download/v0.10.5/PictrelMesh-0.10.5-Windows-x64.zip)，解压整个压缩包，运行 `pictrelmesh.exe`。
+- [下载安装包](https://github.com/nulijiazaizhong/pictrelmesh/releases/download/v0.10.6/PictrelMesh-0.10.6-Windows-x64-Setup.exe)，运行后按向导安装，从开始菜单启动 PictrelMesh。程序安装在 `%LOCALAPPDATA%\Programs\PictrelMesh`。升级前请先退出客户端。在 Windows 设置的「应用」中卸载时会保留 `%APPDATA%\PictrelMesh` 中的个人配置。
+- [下载便携版 ZIP](https://github.com/nulijiazaizhong/pictrelmesh/releases/download/v0.10.6/PictrelMesh-0.10.6-Windows-x64.zip)，解压整个压缩包，运行 `pictrelmesh.exe`。
 
 1. 首次启动填写自定义名称、服务器地址和公钥。
 2. 在「分享范围」里选择屏幕，点击「开始分享」，复制本次 9 位分享 ID 给对方。观看者选择「观看屏幕」，输入 ID 并点击「请求观看」。
@@ -152,7 +152,7 @@ Windows 10/11 x64 用户可在 [GitHub Release](https://github.com/nulijiazaizho
 
 ### 检查 Windows 更新
 
-点击右上角「关于与源码」→「检查更新」。客户端仅在点击时查询 GitHub 标为 Latest 的 Windows 正式版。发现新版后，点击「前往 GitHub 下载」打开该版本的 Release。安装版选择 `Setup.exe`，便携版选择 Windows x64 ZIP。下载完成后退出客户端，再运行安装程序或将便携版解压到新目录。连接失败时可点击「重试」。
+点击右上角「关于与源码」→「检查更新」。客户端仅在点击时查询 GitHub 标为 Latest 的 Windows 正式版，支持 Windows 手动设置的系统代理。发现新版后，点击「前往 GitHub 下载」打开该版本的 Release。安装版选择 `Setup.exe`，便携版选择 Windows x64 ZIP。下载完成后退出客户端，再运行安装程序或将便携版解压到新目录。连接失败时可点击「重试」。
 
 ## 4K 高帧率兼容性
 
@@ -259,5 +259,5 @@ Windows CMake 会构建 Rust DLL 和复制运行库。输出目录为 `client/bu
 
 两端独立发布。先更新对应版本、锁文件、`NOTICE` 和本文下载链接，完成测试后将提交推送到 `main`。
 
-- **Windows** 同步更新 `client/pubspec.yaml`、`client/core/Cargo.toml` 和 `client/lib/updates.dart` 的 `appVersion`。执行 `git push origin HEAD:refs/tags/v0.10.5`，将示例版本换成新版本。GitHub Actions 在 Windows Server 2022 上检查版本、运行 Flutter 分析和测试、编译原生 DLL 与客户端，使用 NSIS 生成安装程序。安装、文件比对和卸载测试通过后，工作流将安装包和便携 ZIP 上传到同名 Release。若标签已推送但还没有发布，可在 Actions → Windows release → Run workflow 中选择 `main`，填入现有标签重新打包。
+- **Windows** 同步更新 `client/pubspec.yaml`、`client/core/Cargo.toml` 和 `client/lib/updates.dart` 的 `appVersion`。执行 `git push origin HEAD:refs/tags/v0.10.6`，将示例版本换成新版本。GitHub Actions 在 Windows Server 2022 上检查版本、运行 Flutter 分析和测试、编译原生 DLL 与客户端，使用 NSIS 生成安装程序。安装、文件比对和卸载测试通过后，工作流将安装包和便携 ZIP 上传到同名 Release。若标签已推送但还没有发布，可在 Actions → Windows release → Run workflow 中选择 `main`，填入现有标签重新打包。
 - **服务端** 变更服务端、内置网页、共享协议或镜像构建依赖时，更新 `server/Cargo.toml` 和 `deploy/.env.example` 的版本。在已登录 Docker Hub 的本机用 PowerShell 7.4+ 运行 `pwsh -File deploy/publish-server.ps1`。脚本从 `origin/main` 对应的本地提交构建并启动 Linux amd64 镜像，核对源码链接，推送 `server-v<版本>` 标签。GitHub Actions 发布源码和 `compose.yml` 后，脚本将已验证的镜像推送到 Docker Hub 的 `latest`。仅更新客户端时只推送客户端标签。

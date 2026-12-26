@@ -29,6 +29,13 @@ void main() {
     }
   });
 
+  test('按 Windows HTTPS 代理设置访问发布页', () {
+    expect(httpsProxy('127.0.0.1:7890'), 'PROXY 127.0.0.1:7890');
+    expect(httpsProxy('http=one:80;https=two:8080'), 'PROXY two:8080');
+    expect(httpsProxy('http=one:80;socks=local:1080'), isNull);
+    expect(httpsProxy(''), isNull);
+  });
+
   Widget host(Future<String?> Function() check) =>
       MaterialApp(home: Scaffold(body: UpdateCheck(check: check)));
 

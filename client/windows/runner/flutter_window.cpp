@@ -2,11 +2,16 @@
 
 #include <atomic>
 #include <optional>
+#include <string>
+#include <windows.h>
 #include <shellapi.h>
+#include <shlwapi.h>
+#include <winhttp.h>
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
 
 #include "flutter/generated_plugin_registrant.h"
+#include "utils.h"
 #include <flutter_plugin_registrar.h>
 
 extern "C" {
@@ -17,6 +22,20 @@ void mesh_release(const void* handle);
 }
 
 namespace {
+std::string UpdateProxy() {
+  WINHTTP_CURRENT_USER_IE_PROXY_CONFIG config{};
+  if (!WinHttpGetIEProxyConfigForCurrentUser(&config)) return {};
+  std::string proxy;
+  if (config.lpszProxy && (!config.lpszProxyBypass ||
+      !PathMatchSpecW(L"github.com", config.lpszProxyBypass))) {
+    proxy = Utf8FromUtf16(config.lpszProxy);
+  }
+  GlobalFree(config.lpszProxy);
+  GlobalFree(config.lpszProxyBypass);
+  GlobalFree(config.lpszAutoConfigUrl);
+  return proxy;
+}
+
 FlutterDesktopTextureRegistrarRef textures = nullptr;
 int64_t texture_id = -1;
 std::atomic<bool> frame_pending{false};
@@ -85,7 +104,10 @@ bool FlutterWindow::OnCreate() {
       "pictrelmesh/window", &flutter::StandardMethodCodec::GetInstance());
   window.SetMethodCallHandler([this](const auto& call, auto result) {
     HWND hwnd = GetHandle();
-    if (call.method_name() == "theme") {
+    if (call.method_name() == "updateProxy") {
+      result->Success(flutter::EncodableValue(UpdateProxy()));
+      return;
+    } else if (call.method_name() == "theme") {
       if (const auto* mode = std::get_if<std::string>(call.arguments())) {
         SetThemeMode(*mode);
       }

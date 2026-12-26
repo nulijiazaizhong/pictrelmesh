@@ -6,7 +6,7 @@ import 'package:flutter/services.dart';
 
 import 'appearance.dart';
 
-const appVersion = '0.10.5';
+const appVersion = '0.10.6';
 const releasesUrl = 'https://github.com/nulijiazaizhong/pictrelmesh/releases';
 
 String? newerWindowsVersion(String? location, String current) {
@@ -28,9 +28,28 @@ String? newerWindowsVersion(String? location, String current) {
   return null;
 }
 
+String? httpsProxy(String settings) {
+  for (final entry in settings.split(RegExp(r'[;\s]+'))) {
+    final parts = entry.split('=');
+    if (parts.length > 1 && parts.first.toLowerCase() != 'https') continue;
+    final address = parts.last.replaceFirst(RegExp(r'^http://'), '');
+    if (RegExp(r'^[a-zA-Z0-9._-]+:\d{1,5}$').hasMatch(address) &&
+        int.parse(address.split(':').last) <= 65535) {
+      return 'PROXY $address';
+    }
+  }
+  return null;
+}
+
 Future<String?> checkForUpdate() async {
   final client = HttpClient()..userAgent = 'PictrelMesh/$appVersion';
   try {
+    if (Platform.isWindows &&
+        !Platform.environment.containsKey('HTTPS_PROXY')) {
+      final settings = await window.invokeMethod<String>('updateProxy');
+      final proxy = httpsProxy(settings ?? '');
+      if (proxy != null) client.findProxy = (_) => proxy;
+    }
     final request = await client
         .headUrl(Uri.parse('$releasesUrl/latest'))
         .timeout(const Duration(seconds: 8));
