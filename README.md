@@ -1,6 +1,6 @@
 # PictrelMesh
 
-[Windows 0.10.6 安装包、便携版与源码](https://github.com/nulijiazaizhong/pictrelmesh/releases/tag/v0.10.6) · [服务端及内置网页 0.3.6 源码与 Compose](https://github.com/nulijiazaizhong/pictrelmesh/releases/tag/server-v0.3.6) · [Docker Hub](https://hub.docker.com/r/nulijiazaizhong/pictrelmesh-server)
+[Windows 0.10.7 EXE、MSI、便携版与源码](https://github.com/nulijiazaizhong/pictrelmesh/releases/tag/v0.10.7) · [服务端及内置网页 0.3.6 源码与 Compose](https://github.com/nulijiazaizhong/pictrelmesh/releases/tag/server-v0.3.6) · [Docker Hub](https://hub.docker.com/r/nulijiazaizhong/pictrelmesh-server)
 
 浏览器和 Windows 客户端可互相分享和观看，支持同一个房间多人只读观看。自建服务器在一个进程内提供网页、设备注册、连接协商和中转。旧服务器仅支持单人，升级多人功能需同时更新服务端、客户端并刷新网页。
 

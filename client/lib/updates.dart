@@ -6,7 +6,7 @@ import 'package:flutter/services.dart';
 
 import 'appearance.dart';
 
-const appVersion = '0.10.6';
+const appVersion = '0.10.7';
 const releasesUrl = 'https://github.com/nulijiazaizhong/pictrelmesh/releases';
 
 String? newerWindowsVersion(String? location, String current) {
