@@ -6,18 +6,18 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 已推送的 Windows 版本标签（例如 v0.10.4）
-        required: true
+        description: 已推送的 Windows 版本标签，留空仅构建并上传 Actions 产物
+        required: false
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   windows:
     runs-on: windows-2022
     env:
-      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+      RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -25,18 +25,23 @@ jobs:
           persist-credentials: false
 
       - name: Verify client version
+        id: version
         run: |
           $version = (Select-String -Path client/pubspec.yaml -Pattern '^version: (\d+\.\d+\.\d+)$').Matches.Groups[1].Value
-          if (!$version -or $env:RELEASE_TAG -cne "v$version" -or
-              !(Select-String -Path client/core/Cargo.toml -SimpleMatch "version = `"$version`"" -Quiet)) {
-            throw 'Tag must match the Flutter and Rust client versions'
+          if (!$version -or ($env:RELEASE_TAG -and $env:RELEASE_TAG -cne "v$version") -or
+              !(Select-String -Path client/core/Cargo.toml -SimpleMatch "version = `"$version`"" -Quiet) -or
+              !(Select-String -Path client/lib/updates.dart -SimpleMatch "const appVersion = '$version';" -Quiet)) {
+            throw 'Tag and client versions must match'
           }
-          "VERSION=$version" >> $env:GITHUB_ENV
+          "version=$version" >> $env:GITHUB_OUTPUT
 
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.24.5'
-      - name: Set up Rust and NASM
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Set up Rust, NASM and Velopack
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           rustup toolchain install 1.89.0 --profile minimal
@@ -45,6 +50,8 @@ jobs:
             choco install nasm --version=2.16.03 -y
             "$env:ProgramFiles\NASM" >> $env:GITHUB_PATH
           }
+          dotnet tool install --global vpk --version 1.2.161
+          "$HOME\.dotnet\tools" >> $env:GITHUB_PATH
       - name: Build and test client
         working-directory: client
         run: |
@@ -56,46 +63,33 @@ jobs:
           flutter test
           flutter build windows --release
 
-      - name: Package Windows x64
-        run: |
-          $dir = 'client/build/windows/x64/runner/Release'
-          Copy-Item NOTICE, licenses -Destination $dir -Recurse
-          foreach ($file in 'pictrelmesh.exe', 'flutter_windows.dll', 'pictrelmesh_core.dll', 'msvcp140.dll', 'vcruntime140.dll', 'data/app.so', 'data/icudtl.dat', 'data/flutter_assets', 'LICENSE') {
-            if (!(Test-Path "$dir/$file")) { throw "Missing $file" }
-          }
-          Compress-Archive -Path "$dir/*" -DestinationPath "PictrelMesh-$env:VERSION-Windows-x64.zip"
+      - name: Package Windows x64 with vpk
+        run: ./client/windows/installer/Build.ps1
+      - name: Test EXE and MSI installation and removal
+        run: ./client/windows/installer/Test.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PictrelMesh-Windows-x64
+          path: dist/vpk/*
+          if-no-files-found: error
+    outputs:
+      version: ${{ steps.version.outputs.version }}
 
-      - name: Build Windows installer with NSIS
-        run: |
-          $dir = (Resolve-Path 'client/build/windows/x64/runner/Release').Path
-          Get-ChildItem $dir -Recurse -Force | Sort-Object FullName -Descending | ForEach-Object {
-            $path = [IO.Path]::GetRelativePath($dir, $_.FullName).Replace('$', '$$')
-            $command = if ($_.PSIsContainer) { 'RMDir' } else { 'Delete' }
-            '{0} "$INSTDIR\{1}"' -f $command, $path
-          } | Set-Content client/build/uninstall-files.nsh -Encoding utf8BOM
-          $compiler = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
-          if (!(Test-Path $compiler)) { $compiler = (Get-Command makensis.exe).Source }
-          & $compiler /INPUTCHARSET UTF8 "/DVERSION=$env:VERSION" client/windows/installer.nsi
-
-      - name: Test installation and removal
-        run: |
-          $setup = ".\PictrelMesh-$env:VERSION-Windows-x64-Setup.exe"
-          $dir = "$env:LOCALAPPDATA\Programs\PictrelMesh"
-          $link = Join-Path ([Environment]::GetFolderPath('Programs')) 'PictrelMesh.lnk'
-          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\PictrelMesh'
-          if ((Start-Process $setup -ArgumentList '/S' -PassThru -Wait).ExitCode) { throw 'Install failed' }
-          if (!(Test-Path $link) -or (Get-ItemProperty $key).DisplayVersion -ne $env:VERSION) { throw 'Registration failed' }
-          $source = (Resolve-Path 'client/build/windows/x64/runner/Release').Path
-          Get-ChildItem $source -Recurse -File -Force | ForEach-Object {
-            $installed = Join-Path $dir ([IO.Path]::GetRelativePath($source, $_.FullName))
-            if ((Get-FileHash $installed).Hash -ne (Get-FileHash $_.FullName).Hash) { throw "File mismatch: $installed" }
-          }
-          if ((Start-Process "$dir\Uninstall.exe" -ArgumentList '/S' -PassThru -Wait).ExitCode) { throw 'Uninstall failed' }
-          if (Test-Path $dir, $link, $key | Where-Object { $_ }) { throw 'Uninstall left files or registration behind' }
-
-      - name: Publish installer, portable ZIP and corresponding source
+  publish:
+    needs: windows
+    if: github.event_name == 'push' || inputs.tag != ''
+    runs-on: windows-2022
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: PictrelMesh-Windows-x64
+      - name: Publish installers and portable ZIP
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.windows.outputs.version }}
         run: |
           $base = "PictrelMesh-$env:VERSION-Windows-x64"
-          gh release create $env:RELEASE_TAG "$base-Setup.exe" "$base.zip" --verify-tag --latest --title "PictrelMesh Windows $env:VERSION" --notes 'Windows 10/11 x64 用户请下载 Setup.exe 安装，或解压便携版 ZIP 运行 pictrelmesh.exe。本版源码见 Assets 下的 Source code。'
+          gh release create "v$env:VERSION" "$base-Setup.exe" "$base.msi" "$base.zip" --verify-tag --latest --title "PictrelMesh Windows $env:VERSION" --notes 'Windows 10/11 x64 可任选 Setup.exe 或 MSI 安装，支持选择目录，卸载时可选删除个人配置。便携版请解压 ZIP 后运行 pictrelmesh.exe。本版源码见 Assets 下的 Source code。'

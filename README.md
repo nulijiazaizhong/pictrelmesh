@@ -140,10 +140,11 @@ docker compose logs --tail 20 pictrelmesh-server
 
 ## 使用 Windows 客户端
 
-Windows 10/11 x64 用户可在 [GitHub Release](https://github.com/nulijiazaizhong/pictrelmesh/releases/tag/v0.10.6) 选择以下任一方式。
+Windows 10/11 x64 用户可在 [GitHub Releases](https://github.com/nulijiazaizhong/pictrelmesh/releases/latest) 的 Assets 中选择以下任一方式。
 
-- [下载安装包](https://github.com/nulijiazaizhong/pictrelmesh/releases/download/v0.10.6/PictrelMesh-0.10.6-Windows-x64-Setup.exe)，运行后按向导安装，从开始菜单启动 PictrelMesh。程序安装在 `%LOCALAPPDATA%\Programs\PictrelMesh`。升级前请先退出客户端。在 Windows 设置的「应用」中卸载时会保留 `%APPDATA%\PictrelMesh` 中的个人配置。
-- [下载便携版 ZIP](https://github.com/nulijiazaizhong/pictrelmesh/releases/download/v0.10.6/PictrelMesh-0.10.6-Windows-x64.zip)，解压整个压缩包，运行 `pictrelmesh.exe`。
+- **安装版** 运行 `Setup.exe` 或 `.msi`。在安装确认页输入目录或点击「浏览」，默认安装到 `%LOCALAPPDATA%\PictrelMesh`。安装程序会自动创建缺少的目录，完成后从开始菜单启动。首次从旧版 NSIS 安装包迁移时，先退出并卸载旧版，保留配置。
+- **卸载** 在 Windows 设置的「应用」中选择 PictrelMesh，进入维护向导并选择「删除」。默认保留配置。勾选「同时删除当前用户的服务器、分享和主题配置」后，将删除 `%APPDATA%\PictrelMesh` 下的 `server.json`、`share.json` 和 `theme.txt`。便携版也使用这三个文件。
+- **便携版** 下载 Windows x64 ZIP，解压整个压缩包，运行 `pictrelmesh.exe`。
 
 1. 首次启动填写自定义名称、服务器地址和公钥。
 2. 在「分享范围」里选择屏幕，点击「开始分享」，复制本次 9 位分享 ID 给对方。观看者选择「观看屏幕」，输入 ID 并点击「请求观看」。
@@ -152,7 +153,7 @@ Windows 10/11 x64 用户可在 [GitHub Release](https://github.com/nulijiazaizho
 
 ### 检查 Windows 更新
 
-点击右上角「关于与源码」→「检查更新」。客户端仅在点击时查询 GitHub 标为 Latest 的 Windows 正式版，支持 Windows 手动设置的系统代理。发现新版后，点击「前往 GitHub 下载」打开该版本的 Release。安装版选择 `Setup.exe`，便携版选择 Windows x64 ZIP。下载完成后退出客户端，再运行安装程序或将便携版解压到新目录。连接失败时可点击「重试」。
+点击右上角「关于与源码」→「检查更新」。客户端仅在点击时查询 GitHub 标为 Latest 的 Windows 正式版，支持 Windows 手动设置的系统代理。发现新版后，点击「前往 GitHub 下载」打开该版本的 Release。安装版选择 `Setup.exe` 或 MSI，便携版选择 Windows x64 ZIP。下载完成后退出客户端，再运行安装程序或将便携版解压到新目录。连接失败时可点击「重试」。
 
 ## 4K 高帧率兼容性
 
@@ -247,6 +248,15 @@ flutter build windows --release
 
 Windows CMake 会构建 Rust DLL 和复制运行库。输出目录为 `client/build/windows/x64/runner/Release/`。请将 Flutter SDK 的 `bin` 目录加入 `PATH`。如果同时安装了 Visual Studio 2026，Flutter 3.24.5 可能误选 2019 生成器。建议在仅安装 Visual Studio 2022 的构建环境中编译。
 
+在仓库根目录用 PowerShell 7.3+ 和 .NET 10 SDK 打包已编译的 Windows 客户端。
+
+```powershell
+dotnet tool install --global vpk --version 1.2.161
+pwsh -File client/windows/installer/Build.ps1
+```
+
+`dist/vpk/` 包含便携 ZIP、由 `vpk pack --msi` 生成并定制的 MSI，以及内嵌该 MSI 的 `Setup.exe`。两种安装方式共用 Windows Installer 的卸载记录。静默安装可用 `Setup.exe --silent --installto "D:\Apps\PictrelMesh"` 或 `msiexec /i "安装包.msi" /qn VELOPACK_INSTALLDIR="D:\Apps\PictrelMesh"`。静默卸载默认保留配置，显式删除可用 `msiexec /x "安装包.msi" /qn DELETECONFIG=1`。
+
 运行自动回退集成测试时，需启动本机默认端口 Docker 服务，关闭强制中转，并用环境变量 `MESH_TEST_PUBLIC_KEY` 提供日志里的公钥。在解锁的 Windows 桌面执行 `cargo test -p pictrelmesh-core direct_unavailable -- --ignored`。该测试会通过本机 Docker 转发主屏的加密画面，接收首帧后断开。
 
 ## 源码与许可
@@ -259,5 +269,5 @@ Windows CMake 会构建 Rust DLL 和复制运行库。输出目录为 `client/bu
 
 两端独立发布。先更新对应版本、锁文件、`NOTICE` 和本文下载链接，完成测试后将提交推送到 `main`。
 
-- **Windows** 同步更新 `client/pubspec.yaml`、`client/core/Cargo.toml` 和 `client/lib/updates.dart` 的 `appVersion`。执行 `git push origin HEAD:refs/tags/v0.10.6`，将示例版本换成新版本。GitHub Actions 在 Windows Server 2022 上检查版本、运行 Flutter 分析和测试、编译原生 DLL 与客户端，使用 NSIS 生成安装程序。安装、文件比对和卸载测试通过后，工作流将安装包和便携 ZIP 上传到同名 Release。若标签已推送但还没有发布，可在 Actions → Windows release → Run workflow 中选择 `main`，填入现有标签重新打包。
+- **Windows** 同步更新 `client/pubspec.yaml`、`client/core/Cargo.toml` 和 `client/lib/updates.dart` 的 `appVersion`。推送对应的 `v主版本.次版本.补丁版本` 标签，或在 Actions → Windows release → Run workflow 填写已推送的标签。留空标签时只构建所选分支并上传 Actions 产物。工作流在 Windows Server 2022 上检查版本，分析、测试并编译客户端，使用 `vpk` 打包，验证两种安装方式、文件一致性和卸载选项。有标签时将 EXE、MSI 和便携 ZIP 发布到同名 Release。
 - **服务端** 变更服务端、内置网页、共享协议或镜像构建依赖时，更新 `server/Cargo.toml` 和 `deploy/.env.example` 的版本。在已登录 Docker Hub 的本机用 PowerShell 7.4+ 运行 `pwsh -File deploy/publish-server.ps1`。脚本从 `origin/main` 对应的本地提交构建并启动 Linux amd64 镜像，核对源码链接，推送 `server-v<版本>` 标签。GitHub Actions 发布源码和 `compose.yml` 后，脚本将已验证的镜像推送到 Docker Hub 的 `latest`。仅更新客户端时只推送客户端标签。
