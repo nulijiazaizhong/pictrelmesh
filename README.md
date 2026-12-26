@@ -12,24 +12,22 @@ PictrelMesh 是一款可自建服务的只读屏幕分享工具。Windows 客户
 
 ### Windows 10 / 11 x64
 
-[Windows 正式版 v0.10.7](https://github.com/nulijiazaizhong/pictrelmesh/releases/tag/v0.10.7) 提供三种下载，任选一种即可。
+[Windows 正式版 v0.10.8](https://github.com/nulijiazaizhong/pictrelmesh/releases/tag/v0.10.8) 提供三种下载，任选一种即可。
 
 | 下载 | 使用方式 |
 | --- | --- |
-| [EXE 安装包](https://github.com/nulijiazaizhong/pictrelmesh/releases/download/v0.10.7/PictrelMesh-0.10.7-Windows-x64-Setup.exe) | 双击运行安装向导，从开始菜单启动 |
-| [MSI 安装包](https://github.com/nulijiazaizhong/pictrelmesh/releases/download/v0.10.7/PictrelMesh-0.10.7-Windows-x64.msi) | 直接使用 Windows Installer，支持命令行部署 |
-| [ZIP 便携版](https://github.com/nulijiazaizhong/pictrelmesh/releases/download/v0.10.7/PictrelMesh-0.10.7-Windows-x64.zip) | 完整解压到独立目录，运行 `pictrelmesh.exe` |
+| [EXE 安装包](https://github.com/nulijiazaizhong/pictrelmesh/releases/download/v0.10.8/PictrelMesh-0.10.8-Windows-x64-Setup.exe) | 双击运行安装向导，从开始菜单启动 |
+| [MSI 安装包](https://github.com/nulijiazaizhong/pictrelmesh/releases/download/v0.10.8/PictrelMesh-0.10.8-Windows-x64.msi) | 直接使用 Windows Installer，支持命令行部署 |
+| [ZIP 便携版](https://github.com/nulijiazaizhong/pictrelmesh/releases/download/v0.10.8/PictrelMesh-0.10.8-Windows-x64.zip) | 完整解压到独立目录，运行 `pictrelmesh.exe` |
 
 EXE 和 MSI 为当前用户安装，默认目录为 `%LOCALAPPDATA%\PictrelMesh`。从旧版 NSIS 安装包迁移时，先退出并卸载旧版，保留个人配置。
 
-**安装目录有版本差异。** `v0.10.7` 将所选路径直接作为安装目录。如果想装到 `E:\tooks\PictrelMesh`，请在确认页填写完整路径。
-
-在 [主分支的 Windows 构建](https://github.com/nulijiazaizhong/pictrelmesh/actions/workflows/windows-release.yml?query=branch%3Amain) 中，安装向导会自动补全并创建 `PictrelMesh` 文件夹。选择 `E:\tooks` 或 `E:\tooks\PictrelMesh` 都会安装到 `E:\tooks\PictrelMesh`。可登录 GitHub，打开对应的成功运行，从 **Artifacts** 下载 `PictrelMesh-Windows-x64`。
+**自定义安装目录**　在确认页输入路径或点击「浏览」。选择 `E:\tooks` 后，安装向导会自动补全并创建 `E:\tooks\PictrelMesh`。如果选择的文件夹已经名为 `PictrelMesh`，安装程序会直接使用它。
 
 ### 更新、卸载与配置
 
 - **更新**　在「关于与源码」中点击「检查更新」，客户端会查询 [GitHub 最新正式版](https://github.com/nulijiazaizhong/pictrelmesh/releases/latest)。下载后退出客户端，再运行安装程序，或将便携版解压到新目录。
-- **卸载**　在 Windows「设置 → 应用」中找到 PictrelMesh，进入维护向导并选择「删除」。主分支构建还会在开始菜单和安装目录创建「卸载 PictrelMesh」快捷方式，双击即可进入卸载确认页。
+- **卸载**　在 Windows「设置 → 应用」中找到 PictrelMesh，进入维护向导并选择「删除」。也可以直接打开开始菜单或安装目录中的「卸载 PictrelMesh」快捷方式，进入卸载确认页。
 - **保留配置**　卸载默认保留个人配置。只有勾选「同时删除当前用户的服务器、分享和主题配置」才会删除下表中的文件。安装版和便携版共用这些配置。
 
 | `%APPDATA%\PictrelMesh` 下的文件 | 保存内容 |
@@ -282,20 +280,20 @@ pwsh -File client/windows/installer/Build.ps1
 <details>
 <summary>静默安装和卸载示例</summary>
 
-在安装包所在目录运行，文件名请替换为实际名称。以下示例显式指定完整路径，适用于 `v0.10.7` 和主分支构建。安装时选择 EXE 或 MSI 其中一种。
+在安装包所在目录运行，文件名请替换为实际名称。以下两种命令都会安装到 `D:\Apps\PictrelMesh`，任选一种即可。
 
 ```powershell
-.\PictrelMesh-0.10.7-Windows-x64-Setup.exe --silent --installto "D:\Apps\PictrelMesh"
+.\PictrelMesh-0.10.8-Windows-x64-Setup.exe --silent --installto "D:\Apps"
 ```
 
 ```powershell
-msiexec.exe /i "PictrelMesh-0.10.7-Windows-x64.msi" /qn VELOPACK_INSTALLDIR="D:\Apps\PictrelMesh"
+msiexec.exe /i "PictrelMesh-0.10.8-Windows-x64.msi" /qn VELOPACK_INSTALLDIR="D:\Apps\PictrelMesh"
 ```
 
 静默卸载默认保留配置。需要同时删除当前用户的三项配置时，在下列命令末尾追加 `DELETECONFIG=1`。
 
 ```powershell
-msiexec.exe /x "PictrelMesh-0.10.7-Windows-x64.msi" /qn
+msiexec.exe /x "PictrelMesh-0.10.8-Windows-x64.msi" /qn
 ```
 
 </details>

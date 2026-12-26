@@ -92,4 +92,4 @@ jobs:
           VERSION: ${{ needs.windows.outputs.version }}
         run: |
           $base = "PictrelMesh-$env:VERSION-Windows-x64"
-          gh release create "v$env:VERSION" "$base-Setup.exe" "$base.msi" "$base.zip" --verify-tag --latest --title "PictrelMesh Windows $env:VERSION" --notes 'Windows 10/11 x64 可任选 Setup.exe 或 MSI 安装，支持选择目录，卸载时可选删除个人配置。便携版请解压 ZIP 后运行 pictrelmesh.exe。本版源码见 Assets 下的 Source code。'
+          gh release create "v$env:VERSION" "$base-Setup.exe" "$base.msi" "$base.zip" --verify-tag --latest --title "PictrelMesh Windows $env:VERSION" --notes 'Windows 10/11 x64 可任选 Setup.exe 或 MSI 安装。选择父目录后，安装程序会自动补全并创建 PictrelMesh 文件夹。开始菜单和安装目录均提供「卸载 PictrelMesh」快捷方式，卸载默认保留个人配置。便携版请解压 ZIP 后运行 pictrelmesh.exe。本版源码见 Assets 下的 Source code。'
