@@ -31,11 +31,12 @@ foreach ($format in 'exe', 'msi') {
     }
     $app = Get-ItemProperty $key
     $localLink = "$dir\卸载 PictrelMesh.lnk"
-    $shell = New-Object -ComObject WScript.Shell
+    $shell = New-Object -ComObject Shell.Application
     foreach ($path in $uninstallLink, $localLink) {
         if (!(Test-Path -LiteralPath $path)) { throw "Missing uninstall shortcut: $path" }
-        $shortcut = $shell.CreateShortcut($path)
-        if ((Split-Path $shortcut.TargetPath -Leaf) -ne 'msiexec.exe' -or
+        $folder = $shell.NameSpace((Split-Path $path -Parent))
+        $shortcut = $folder.ParseName((Split-Path $path -Leaf)).GetLink()
+        if ([IO.Path]::GetFileName($shortcut.Path) -ne 'msiexec.exe' -or
             $shortcut.Arguments -ne (($app.UninstallString -replace '^msiexec.exe ', '') + ' PM_UNINSTALL=1')) {
             throw "Incorrect uninstall command: $path"
         }
