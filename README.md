@@ -1,90 +1,181 @@
 # PictrelMesh
 
-[Windows 0.10.7 EXE、MSI、便携版与源码](https://github.com/nulijiazaizhong/pictrelmesh/releases/tag/v0.10.7) · [服务端及内置网页 0.3.6 源码与 Compose](https://github.com/nulijiazaizhong/pictrelmesh/releases/tag/server-v0.3.6) · [Docker Hub](https://hub.docker.com/r/nulijiazaizhong/pictrelmesh-server)
+PictrelMesh 是一款可自建服务的只读屏幕分享工具。Windows 客户端和浏览器可以互相分享与观看，手机也能通过房间链接加入。分享者决定谁能看、能看哪些屏幕，键盘和鼠标始终由分享者操作。
 
-浏览器和 Windows 客户端可互相分享和观看，支持同一个房间多人只读观看。自建服务器在一个进程内提供网页、设备注册、连接协商和中转。旧服务器仅支持单人，升级多人功能需同时更新服务端、客户端并刷新网页。
+[下载 Windows 客户端](#下载与安装) · [开始分享](#第一次分享) · [部署服务器](#部署服务器) · [排查问题](#常见问题) · [从源码构建](#开发与测试)
 
-## Windows 编解码显卡
+- **已有房间链接**　直接用浏览器打开，等待分享者批准即可。观看免登录。
+- **已有服务器**　向管理员获取节点地址和公钥，或使用管理员提供的 HTTPS 网页地址。
+- **自行搭建**　一个 Linux x64 容器即可提供网页、设备注册、连接协商和中转服务。
 
-在首页、分享页右上角或观看工具栏打开「编解码显卡」，分别选择「分享端编码」和「观看端解码」。设置保存到 `share.json`。切换在当前会话生效，重新建立编解码器时画面可能短暂停顿。
+## 下载与安装
 
-- 自动模式优先使用 NVIDIA NVENC 编码，并在不可用时尝试 Windows 硬件编码器。解码优先使用系统默认硬件设备。
-- 核显使用 Windows Media Foundation，按核显的 DXGI 标识选择硬件 H.264 编码器或 DXVA 解码器。独显优先使用 NVENC，其他支持的独显可尝试系统硬件编码器。
-- 手动选择的设备不可用时回退 CPU。分享页的观看者列表和观看端悬浮窗分别显示实际编码和解码设备。屏幕仍由连接该显示器的显卡采集，跨显卡编码需要传输画面，可能降低帧率。此菜单仅影响 PictrelMesh 的视频编解码。
+### Windows 10 / 11 x64
 
-## Windows 游戏模式
+[Windows 正式版 v0.10.7](https://github.com/nulijiazaizhong/pictrelmesh/releases/tag/v0.10.7) 提供三种下载，任选一种即可。
 
-在首页或分享中打开「分享设置」，开启「游戏模式」并点击「应用」。普通模式的画质和帧率设置会保留，关闭游戏模式后恢复。建议分享单个高刷新率屏幕，使用一位观看者。每增加一位观看者，分享端会增加一路编码。
-
-- 低帧率锁定 1080p、30 FPS，高帧率锁定 1080p、60 FPS。保留源画面比例，不放大小尺寸画面。旧版低档 60 FPS 自动迁移到 30 FPS，高档 90 FPS 或未选档位的配置使用新高档 60 FPS。Windows 0.10.2 两端会同步锁定目标，观看端可切换线路，退出游戏模式时恢复原观看设置。网页或旧版观看端请手选 1080p 和对应的帧率。服务端使用 0.3.5。
-- NVIDIA 显卡优先使用 NVENC P1 单遍编码。单屏同卡时先将 DXGI 画面复制到应用自己的显存纹理，再缩放和合成光标。相同码率下快速运动的细节可能减少。软编码回退、刷新率、游戏渲染负载和上行带宽都会影响实际帧率。30 和 60 FPS 的目标视频码率分别约为每路 5.0 和 7.1 Mbps。
-- Windows 游戏模式在单屏 DXGI + NVENC 显存路径下按显示器刷新周期等待新画面，等待时间受目标帧间隔限制。桌面和光标都没有更新时复用上一帧，约每半秒刷新一次，静止时帧率和码率会降低。观看端将尚未绘制的纹理更新合并，在 Flutter 渲染时读取最新帧。
-- 分享页的「观看」和观看端悬浮窗显示解码帧率。要看到每秒 60 个不同画面，游戏本身和显示器也需要达到 60 FPS 和 60 Hz。
-
-## 分享设置与观看者管理
-
-- 在 Windows 首页或分享中打开「分享设置」。网页令牌验证成功后可设置普通分享选项，生成房间号后也可调整。普通模式下，分享者设置画质上限（540p 至 4K）和帧率上限（15 至 144 FPS），默认上限为 4K 和 144 FPS。每位观看者独立选择画质、帧率和已授权的屏幕，默认请求 1080p、60 FPS。分享端按双方设置中较低的值编码。采集源、设备性能和网络会影响实测结果。
-- 人数上限可选 1～8，默认 1 人。待审批和连接中的请求占用名额，满员后新请求会收到提示。降低上限前请先处理多余请求或断开相应连接。各路独立编码、加密与发送，人数增加会提高 CPU、显存和上行带宽需求。
-- 默认逐人审批，30 秒内允许或拒绝。打开「自动同意新请求」后，知道分享 ID 的人可直接加入本次分享，已有待审批请求仍需手动处理。Windows 点击「应用」后将分享设置保存到 `%APPDATA%\PictrelMesh\share.json`，各节点共用。网页更改后自动保存到当前浏览器的站点存储。自动同意会持续生效，直到手动关闭。网页分享令牌始终由服务器验证。
-- 分享页保留房间号，列出每位观看者的编号、请求来源、实测分辨率、帧率、网络往返延迟及连接时长（含暂停）。「观看」表示观看端上报的实际解码或绘制分辨率和帧率。新版网页显示首帧时立即回报分辨率，随后约每秒回报帧率。尚未收到有效回报或超过 4 秒未更新时，分享端用「发送」标出这一路实际发送的画面尺寸与帧率，缺少往返延迟时显示「—」。断开连接只影响指定观看者，允许再次请求。暂停、继续和停止对全部观看者生效。
-
-## 源码目录
-
-| 路径 | 内容 |
+| 下载 | 使用方式 |
 | --- | --- |
-| `client/lib`、`client/windows` | Flutter 界面和 Windows 窗口 |
-| `client/core` | 屏幕采集、编解码、授权和会话管理 |
-| `server/src` | 设备注册、连接协商、中转、网页入口和分享鉴权 |
-| `server/web` | 内置浏览器客户端、WebCodecs 视频与 libsodium.js |
-| `protocol` | 两端共用的消息定义和编解码 |
-| `deploy` | Dockerfile 和 Compose 配置 |
+| [EXE 安装包](https://github.com/nulijiazaizhong/pictrelmesh/releases/download/v0.10.7/PictrelMesh-0.10.7-Windows-x64-Setup.exe) | 双击运行安装向导，从开始菜单启动 |
+| [MSI 安装包](https://github.com/nulijiazaizhong/pictrelmesh/releases/download/v0.10.7/PictrelMesh-0.10.7-Windows-x64.msi) | 直接使用 Windows Installer，支持命令行部署 |
+| [ZIP 便携版](https://github.com/nulijiazaizhong/pictrelmesh/releases/download/v0.10.7/PictrelMesh-0.10.7-Windows-x64.zip) | 完整解压到独立目录，运行 `pictrelmesh.exe` |
 
-## 在 Linux x64 上部署
+EXE 和 MSI 为当前用户安装，默认目录为 `%LOCALAPPDATA%\PictrelMesh`。从旧版 NSIS 安装包迁移时，先退出并卸载旧版，保留个人配置。
 
-推荐使用 Docker Engine 和 Docker Compose v2 或更新版本。从[服务端 GitHub Release](https://github.com/nulijiazaizhong/pictrelmesh/releases/tag/server-v0.3.6) 下载 `Source code`，解压后进入 `deploy` 目录。只需默认配置时，也可单独下载该页的 `compose.yml`，在其所在目录执行以下命令。
+**安装目录有版本差异。** `v0.10.7` 将所选路径直接作为安装目录。如果想装到 `E:\tooks\PictrelMesh`，请在确认页填写完整路径。
+
+在 [主分支的 Windows 构建](https://github.com/nulijiazaizhong/pictrelmesh/actions/workflows/windows-release.yml?query=branch%3Amain) 中，安装向导会自动补全并创建 `PictrelMesh` 文件夹。选择 `E:\tooks` 或 `E:\tooks\PictrelMesh` 都会安装到 `E:\tooks\PictrelMesh`。可登录 GitHub，打开对应的成功运行，从 **Artifacts** 下载 `PictrelMesh-Windows-x64`。
+
+### 更新、卸载与配置
+
+- **更新**　在「关于与源码」中点击「检查更新」，客户端会查询 [GitHub 最新正式版](https://github.com/nulijiazaizhong/pictrelmesh/releases/latest)。下载后退出客户端，再运行安装程序，或将便携版解压到新目录。
+- **卸载**　在 Windows「设置 → 应用」中找到 PictrelMesh，进入维护向导并选择「删除」。主分支构建还会在开始菜单和安装目录创建「卸载 PictrelMesh」快捷方式，双击即可进入卸载确认页。
+- **保留配置**　卸载默认保留个人配置。只有勾选「同时删除当前用户的服务器、分享和主题配置」才会删除下表中的文件。安装版和便携版共用这些配置。
+
+| `%APPDATA%\PictrelMesh` 下的文件 | 保存内容 |
+| --- | --- |
+| `server.json` | 节点名称、地址、公钥、网页地址和当前选择 |
+| `share.json` | 画质、帧率、观看人数、审批方式、游戏模式及编解码显卡 |
+| `theme.txt` | 深色、浅色或跟随系统的主题偏好 |
+
+## 第一次分享
+
+### 从 Windows 发起
+
+1. 在「服务器设置」中填写节点名称、服务器地址和完整公钥。默认端口可直接填 `share.example.com`。首次连接请通过可信渠道核对公钥。
+2. 在「分享我的屏幕」中选择「分享范围」，核对屏幕上的窗口、通知和光标。打开「分享设置」调整人数与审批方式，点击「应用」。
+3. 点击「开始分享」，把 **9 位分享 ID** 或「复制网页链接」得到的地址发给观看者。
+4. 收到请求后，核对观看者和分享范围，在 30 秒内点击「允许观看」或拒绝。分享结束时点击「停止分享」。
+
+### 从浏览器发起
+
+管理员需要先[开启网页分享](#开启网页分享)。推荐使用支持 WebCodecs H.264 的新版桌面 Chrome 或 Edge。
+
+1. 打开节点的 HTTPS 网页，选择「分享屏幕」，输入管理员提供的分享令牌。验证通过后有 10 分钟选择分享内容。
+2. 点击「分享屏幕、窗口或标签页」，在浏览器弹窗中选择来源。分享多块屏幕时，选择「多屏分享」，逐个授权并核对预览后点击「生成分享 ID」。
+3. 将房间号或邀请链接发给观看者。令牌只用于发起网页分享，请勿把它附在房间链接中。
+
+### 加入房间
+
+| 观看方式 | 操作 |
+| --- | --- |
+| 房间链接 | 打开 `https://watch.example.com/room/123456789` 这类链接，网页自动识别房间号并请求观看 |
+| 浏览器输入 ID | 打开分享者所在节点的网页，输入 9 位 ID，点击「请求观看」 |
+| Windows 输入 ID | 选择与分享者相同的节点，在观看页输入 ID，点击「请求观看」 |
+
+Windows 支持滚轮缩放、拖动平移、`F11` 全屏和 `Esc` 退出全屏。手机可点击「横屏全屏」，浏览器无法锁定方向时可手动旋转屏幕。点击「退出观看」会释放当前名额。
+
+## 管理分享
+
+### 观看人数与审批
+
+每个房间默认允许 1 人观看，最多 8 人。待审批和连接中的请求也占用名额。降低上限前，先处理多余请求或断开相应连接。每位观看者单独编码、加密和发送，人数增加会提高分享端的显卡、CPU 和上行带宽需求。
+
+**开启「自动同意新请求」后，知道 ID 的人可以直接加入，后续分享也会沿用这一设置。** 已经在等待审批的请求仍需手动处理。Windows 将设置保存在本机，各节点共用。网页将设置保存在当前浏览器的站点存储中。
+
+| 操作 | 对房间的影响 |
+| --- | --- |
+| 断开某位观看者 | 只断开该连接，对方仍可使用原 ID 再次请求 |
+| 暂停分享 | 全部观看者看到暂停画面，保留房间和授权。Windows 会停止采集桌面及光标 |
+| 继续分享 | 恢复发送画面，沿用原有连接和观看设置 |
+| 停止分享 | 结束房间，原 ID 失效。Windows 锁屏、关闭分享端或浏览器停止共享也会结束分享 |
+
+### 多屏与切换
+
+Windows 默认分享主屏。选择「全部屏幕」后，画面按系统桌面布局合成，屏幕间的空隙显示为黑色。分享过程中可点击「切换分享屏幕」，也可以暂停后重新选择，继续分享时生效。显示器断开或布局变化时，需要重新核对范围并开始分享。
+
+网页多屏按添加顺序编号，第一项为主屏。生成 ID 后，任意来源停止共享都会结束整次分享。更改分享范围需要重新授权。
+
+分享者授权多块屏幕时，每位观看者都可以在「全部屏幕」与已授权的单屏之间切换。选择单屏后，分享端按该屏幕单独编码。只授权一块屏幕时，观看端自动跟随分享者。
+
+## 画质与性能
+
+普通模式下，分享者设置画质和帧率上限，默认是 4K、144 FPS。每位观看者独立选择目标，默认是 1080p、60 FPS。实际编码取双方设置中较低的值，画面保持原始比例，小尺寸画面不会被放大。
+
+| 画质 | 分辨率上限 | 每路 30 FPS 目标码率 |
+| --- | --- | --- |
+| 540p | 960 × 540 | 0.9 Mbps |
+| 720p | 1280 × 720 | 2 Mbps |
+| 1080p | 1920 × 1080 | 5 Mbps |
+| 1440p | 2560 × 1440 | 9 Mbps |
+| 4K | 3840 × 2160 | 18 Mbps |
+
+目标帧率可选 15、24、30、60、90、120 或 144 FPS。观看端可在悬浮窗调整画质、帧率和线路。实际流畅度还取决于源画面的更新频率、显示器刷新率、两端编解码能力和网络带宽。
+
+- **观看与发送**　分享页的「观看」显示对方回报的分辨率和帧率。尚未收到回报或超过 4 秒未更新时，改为显示本端「发送」的数据。
+- **延迟与解码**　延迟是当前线路的往返时间，含应用排队时间。解码耗时包括接收端将最近一帧转换为可显示像素的时间。
+- **游戏模式**　在 Windows「分享设置」中开启，锁定 1080p，低档 30 FPS、高档 60 FPS，每路目标码率约为 5.0 和 7.1 Mbps。建议单屏分享给一位观看者。新版 Windows 观看端会同步目标，网页端请手动选择相同档位。关闭后恢复普通模式设置。
+
+### Windows 硬件加速
+
+在「编解码显卡」中分别选择分享端编码和观看端解码。切换会在当前会话生效，重建编解码器时画面可能短暂停顿。
+
+- 单屏优先通过 DXGI 采集，旋转屏幕、多屏合成或 DXGI 不可用时使用 GDI。跨显卡传输画面可能降低帧率。
+- 自动编码优先使用 NVIDIA NVENC，再尝试 Windows 硬件编码器。观看端优先使用 Media Foundation 和 D3D11 硬解。硬件不可用时可回退到 OpenH264 软件编解码。
+- 游戏模式在支持的单屏环境下使用显存缩放和异步编码。桌面及光标静止时会降低实际帧率和码率。可在任务管理器「性能 → GPU → 视频编码」查看负载。
+
+<details>
+<summary>排查显卡或驱动问题</summary>
+
+在启动客户端前设置以下进程环境变量，建议每次只改一项，并在分享页或观看悬浮窗核对实际使用的设备。
+
+| 变量 | 作用 |
+| --- | --- |
+| `MESH_DISABLE_NVENC=1` | 禁用 NVIDIA NVENC 编码路径 |
+| `MESH_DISABLE_NV12=1` | 禁用游戏模式的 NV12 视频处理路径 |
+| `MESH_DISABLE_DXVA=1` | 禁用观看端的硬件解码 |
+
+</details>
+
+## 部署服务器
+
+### 使用 Docker Compose 启动
+
+准备一台 Linux x64 主机，安装 Docker Engine 和 Docker Compose v2 或更新版本。下载 [服务端 0.3.6 的 compose.yml](https://github.com/nulijiazaizhong/pictrelmesh/releases/download/server-v0.3.6/compose.yml) 到独立目录，或进入仓库的 `deploy/` 目录。以下命令均在 `compose.yml` 所在目录执行。
 
 ```sh
 docker compose up -d
-docker compose logs pictrelmesh-server
+docker compose ps
+docker compose logs --tail 30 pictrelmesh-server
 ```
 
-Compose 每次执行 `up -d` 都会检查并拉取 `nulijiazaizhong/pictrelmesh-server:latest`。升级已有部署时，在原目录更新 `compose.yml` 并保留 `.env` 和数据卷。需要自行构建对应版本时，在解压后的源码根目录执行 `docker build -f deploy/Dockerfile -t pictrelmesh-server:local .`。
+从日志中复制 `Public key` 后完整的 Base64 公钥，把它和可达的域名或 IPv4 地址交给 Windows 用户。公钥用于确认节点身份，持有公钥的用户可以申请注册。只在内网使用时，建议在防火墙中限制来源网段。
 
-日志中找到 `Public key` 并复制完整 Base64 公钥。给双方提供同一个可达域名或 IPv4 和公钥，第一次配置时通过可信渠道核对。公网部署在防火墙、安全组和路由器上按需放行下表中的流量。仅在局域网内使用时可限制来源网段。
-
-| 主机端口 | 用途 |
+| 默认端口 | 用途 |
 | --- | --- |
-| 21116/UDP | 分享注册与心跳 |
-| 21116/TCP | 会话协商、网络检测、网页与 WebSocket、获取源码 |
-| 21117/TCP | 中转与第二路网络检测 |
+| `21116/UDP` | 设备注册和心跳 |
+| `21116/TCP` | 会话协商、网络检测、网页及 WebSocket |
+| `21117/TCP` | 画面中转和第二路网络检测 |
+| `443/TCP` | 浏览器通过 HTTPS 反向代理访问网页时使用 |
 
-默认客户端地址示例为 `share.example.com`。首次配置时，在 `deploy` 目录执行 `cp -n .env.example .env`，然后执行 `chmod 600 .env`。已有 `.env` 时可对照[配置模板](deploy/.env.example)补充缺少的配置。修改端口并强制中转的示例如下。
+公网部署时请同步检查防火墙、云安全组和路由器端口映射。Windows 客户端使用基础端口和紧邻的下一个端口。浏览器通过当前节点中转，客户端之间加密画面，服务器转发密文。请使用可信节点提供的网页。
+
+### 自定义端口与中转
+
+在 `compose.yml` 同目录创建 `.env`，或参考[配置模板](deploy/.env.example)修改已有配置。建议用 `chmod 600 .env` 限制读取权限。
 
 ```ini
 MESH_PORT=32000
 MESH_RELAY_PORT=32001
-ALWAYS_USE_RELAY=Y
+ALWAYS_USE_RELAY=N
 ```
 
-两个主机端口必须连续，第二个为第一个加一。再次执行 `docker compose up -d --no-build --pull never`，防火墙改用 `32000/TCP+UDP`、`32001/TCP`，客户端填写 `share.example.com:32000`。`ALWAYS_USE_RELAY=N` 表示优先尝试直连，遇到对称 NAT 或直连失败会转入中转。强制中转时每路画面都占用服务器上下行带宽。
+`MESH_RELAY_PORT` 必须等于 `MESH_PORT` 加一。上例中 Windows 填写 `share.example.com:32000`，主机放行 `32000/TCP`、`32000/UDP` 和 `32001/TCP`。修改配置后执行 `docker compose up -d --no-build --pull never` 以复用已有镜像。
 
-## 在浏览器里观看和分享
+默认 `N` 优先尝试直连，直连失败后使用中转。设为 `Y` 强制中转，每路画面都会占用服务器的上行和下行带宽。
 
-服务端从 0.2.0 起内置网页，沿用基础 TCP 端口。0.2.1 新增网页多屏分享，0.2.2 新增统一房间链接和移动端横屏观看，0.2.3 修复房间链接资源加载。0.2.4 增加画面卡住时的自动恢复。0.3.0 支持多人观看和分享端控制。升级时请同时更新镜像和 `compose.yml`，保留原有 `.env` 和数据卷。分享和观看双方都需刷新网页。网页和 Windows 端选择同一台服务器，均可作为分享者或观看者。推荐使用支持 WebCodecs H.264 的新版桌面 Chrome 或 Edge。浏览器通过当前节点中转，网页使用本地打包的 libsodium.js 协商会话密钥并加密画面，服务器转发密文。请使用可信节点及其提供的网页。
+### 配置网页与房间链接
 
-如果批准观看后一直没有画面，网页会重新请求关键帧、尝试软件解码，并在需要时把请求降至最高 720p、30 FPS。双方均使用 0.2.4 或更新版网页时，还可自动切换到加密的 JPEG 兼容模式（最高 720p、10 FPS）。兼容模式可能增加带宽占用。仍未出图时，页面会显示失败阶段，可点击「重新请求画面」在当前连接内重试。分享端主动暂停时等待对方恢复。
+服务器本机可访问 `http://127.0.0.1:21116/` 或 `http://localhost:21116/`。其他设备请使用可信的 HTTPS 地址。将域名解析到服务器，在已有证书的 HTTPS 站点根路径反向代理到基础 TCP 端口。
 
-### 配置访问地址
-
-在服务器本机可访问 `http://127.0.0.1:21116/` 或 `http://localhost:21116/`。其他设备需要使用可信的 **HTTPS** 地址。将独立域名解析到服务器，在已有证书的 HTTPS 站点根路径反向代理到本机基础端口。浏览器使用 443/TCP，Windows 客户端仍使用原来的两个连续端口。
-
-例如，在同机 Nginx 的 HTTPS `server` 中配置以下两段。更改过 `MESH_PORT` 时，两处 `21116` 一起替换。代理必须保留浏览器的 `Host`、`Origin` 和 WebSocket 升级头。
+同机 Caddy 站点可使用 `reverse_proxy 127.0.0.1:21116`。使用 Nginx 时，将下面两段放在 HTTPS `server` 块内。如果改过基础端口，请同步替换两处 `21116`。
 
 ```nginx
 location / {
     proxy_pass http://127.0.0.1:21116;
     proxy_set_header Host $http_host;
 }
+
 location = /ws {
     proxy_pass http://127.0.0.1:21116;
     proxy_http_version 1.1;
@@ -95,179 +186,130 @@ location = /ws {
 }
 ```
 
-若已有 Caddy，可在该域名站点中使用 `reverse_proxy 127.0.0.1:21116`。在反向代理后，分享者看到的请求来源可能是代理地址，请通过可信渠道核对观看者。
+保留浏览器的 `Host`、`Origin` 和 WebSocket 升级头。经过代理后，请求来源可能显示为代理地址，分享者应通过可信渠道核对观看者。
 
-### 房间链接
-
-Windows 和网页分享端生成 ID 后都会显示房间链接。Windows 点击「复制网页链接」即可发送给观看者。链接始终指向注册房间的节点。
-
-在「服务器设置」中编辑节点，填写「网页地址（选填）」，例如 `https://watch.example.com:8443`。这里填写反向代理对外提供的 HTTPS 站点地址，客户端会自动追加房间路径。留空时默认使用服务器主机名的 HTTPS 地址，例如 `mesh.example.com:21116` 对应 `https://mesh.example.com`。使用公网 IP 连接节点时，请填写实际提供 HTTPS 服务的域名。本机测试可用 `http://127.0.0.1:21116` 或 `http://localhost:21116`。
-
-生成的链接使用统一格式。
-
-```text
-https://你的域名/room/123456789
-```
-
-将这个链接发给观看者即可。打开链接后网页会自动识别房间号并发起观看请求，无需再次输入分享码。默认由分享者点击「允许观看」。如果服务器前面配置了 HTTPS 反向代理，使用 HTTPS 房间链接可以直接在手机上打开。
+Windows 节点设置中的「网页地址（选填）」填写公开站点地址，例如 `https://watch.example.com:8443`。客户端自动追加 `/room/房间号`。留空时使用服务器主机名对应的 HTTPS 地址。若用 IP 连接节点，请明确填写提供 HTTPS 服务的域名。
 
 ### 开启网页分享
 
-**观看免登录**。打开网页输入 9 位分享 ID，根据房间设置等待审批或自动加入。未配置令牌也能观看 Windows 客户端的分享。网页观看支持手机和桌面浏览器。手机观看页提供横屏全屏按钮，进入全屏时会请求横屏方向锁定，不支持方向锁定的浏览器可手动旋转手机后继续观看。网页支持分辨率和目标帧率调整、查看往返时间和实际帧率。分享者授权多块屏幕时，观看端还可选择单屏。
+网页观看默认可用。网页发起分享需要管理员配置令牌，Windows 发起分享使用节点注册流程。
 
-**网页分享默认关闭**。管理员用 `openssl rand -hex 32` 生成随机令牌，妥善保存，将结果作为 `MESH_WEB_SHARE_TOKEN` 的值写入 `compose.yml` 同目录的 `.env`，保留原有端口等设置。令牌要求 32 至 256 个可见 ASCII 字符，不含空格。只发给有权分享的人，避免放入网址、代码或截图。执行以下命令使配置生效。
+1. 在服务器运行 `openssl rand -hex 32` 生成随机令牌。
+2. 将结果作为 `MESH_WEB_SHARE_TOKEN` 的值写入 `.env`。令牌须为 32 至 256 个可见 ASCII 字符，不能包含空格。仅通过可信渠道发给有权分享的用户。
+3. 执行下列命令，确认日志出现 `Web sharing enabled: true`。
 
 ```sh
 docker compose up -d --no-build --pull never
 docker compose logs --tail 20 pictrelmesh-server
 ```
 
-日志出现 `Web sharing enabled: true` 表示启用。移除或置空变量并重新创建容器可关闭网页分享。轮换令牌也需要更新容器，会断开当前会话。令牌仅控制网页分享入口，Windows 客户端沿用原有注册规则。
+移除或清空该变量后重新创建容器即可关闭网页分享。轮换令牌同样需要重建容器，会断开当前会话。
 
-1. 选择「分享屏幕」，输入令牌。验证通过后有 10 分钟选择分享内容。单屏、窗口或标签页使用第一个按钮，选好即生成 ID。分享多块屏幕时点击「多屏分享」，按下方说明选择。仅采集视频。
-2. 将本次 9 位 ID 告知对方。同一房间号可供多人加入，房间连接保持期间持续有效。拒绝、超时或某位观看者离开后仍可使用当前 ID。
-3. 点击「暂停分享」使对方看到暂停画面，点击「继续分享」恢复。点击「停止分享」、浏览器的停止共享按钮或关闭网页会结束会话。浏览器决定可选来源、实际采集帧率和后台标签页的运行频率。
+### 备份与升级
 
-### 网页同时分享多块屏幕
+Compose 默认拉取 [Docker Hub](https://hub.docker.com/r/nulijiazaizhong/pictrelmesh-server) 的 `latest` 镜像。需要固定版本时，可从[服务端 Release](https://github.com/nulijiazaizhong/pictrelmesh/releases/tag/server-v0.3.6) 下载对应源码，在源码根目录运行 `docker build -f deploy/Dockerfile -t pictrelmesh-server:local .`，并相应调整 Compose 的 `image` 和 `pull_policy`。
 
-在「多屏分享」中点击「添加屏幕」，在浏览器弹窗选择第一块屏幕，再用「继续添加屏幕」选择其余屏幕。普通网页每次调用 [getDisplayMedia](https://developer.mozilla.org/zh-CN/docs/Web/API/MediaDevices/getDisplayMedia) 都需要用户确认。若浏览器提供 `getAllScreensMedia` 接口，空列表还会显示「添加全部屏幕」。
+命名卷 `mesh-data` 挂载到 `/data`，保存服务器私钥 `server.key` 和最近 1024 个已用的临时注册公钥。更换数据卷会改变节点公钥。请妥善保护私钥和备份。
 
-- 核对本地预览，移除选错或重复的画面后点击「生成分享 ID」。一个 ID 包含这次选择的所有内容，允许观看后才会发送。分享范围在生成 ID 时确定。
-- 画面按添加顺序编号，第一项在观看端标作主屏。总览按画面尺寸自动排列，位置表示合成布局。网页或 Windows 0.7.0 观看者可在「全部屏幕」与任意已选单屏之间切换，选择单屏后由分享端单独编码。
-- 暂停和继续对所有屏幕同时生效。生成 ID 后，任意来源停止共享会结束整次分享并释放其余来源。重新选择范围需再次验证。
+1. 升级前停止服务，备份 `.env` 和 `mesh-data`。`docker compose down` 可保留卷，`docker compose down -v` 会删除卷。
+2. 更新 `compose.yml`，使用原 Compose 项目名运行 `docker compose up -d`。若目录改名，可用 `docker compose -p 原项目名 up -d` 指定原项目。
+3. 核对日志中的公钥和网页分享状态。升级多人功能时，同时更新 Windows 客户端并刷新双方浏览器页面。
 
-网页资源随 Rust 二进制一起编译，修改网页后需要重建服务端镜像。`server/web/libsodium.js` 和 `server/web/libsodium-wrappers.js` 分别来自 npm 包 `libsodium@0.8.2` 和 `libsodium-wrappers@0.8.2` 的 `dist/modules/`，许可见 `licenses/libsodium-js.txt`。
+## 连接与线路
 
-## 使用 Windows 客户端
+Windows 首页底部可切换已保存的服务器，右上角齿轮可添加、编辑或删除节点。首次连接时双方选择同一节点，地址、端口和公钥须一致。切换到其他地址或公钥时，客户端会清空已输入的分享 ID。
 
-Windows 10/11 x64 用户可在 [GitHub Releases](https://github.com/nulijiazaizhong/pictrelmesh/releases/latest) 的 Assets 中选择以下任一方式。
+- **切换线路**　授权后 Windows 客户端会尝试直连和中转。画面只经当前线路传输，备用线路交换探测消息。观看端在悬浮窗选择「自动」或指定已连通的线路，切换时沿用原 ID。
+- **切换地区**　双方先保存目标节点。观看时在底部点击地球图标或节点名称，选择目标地区。验证通过并收到可解码画面后，工具栏显示新节点。切换失败时，只要原线路仍可用，就继续走原线路。
+- **返回直连**　选择地区后会使用该节点中转。要切回直连，在悬浮窗的线路菜单选择可用的直连线路。观看时的选择仅影响本次会话。
 
-- **安装版** 运行 `Setup.exe` 或 `.msi`。在安装确认页输入目录或点击「浏览」，默认安装到 `%LOCALAPPDATA%\PictrelMesh`。安装程序会自动创建缺少的目录，完成后从开始菜单启动。首次从旧版 NSIS 安装包迁移时，先退出并卸载旧版，保留配置。
-- **卸载** 在 Windows 设置的「应用」中选择 PictrelMesh，进入维护向导并选择「删除」。默认保留配置。勾选「同时删除当前用户的服务器、分享和主题配置」后，将删除 `%APPDATA%\PictrelMesh` 下的 `server.json`、`share.json` 和 `theme.txt`。便携版也使用这三个文件。
-- **便携版** 下载 Windows x64 ZIP，解压整个压缩包，运行 `pictrelmesh.exe`。
+## 常见问题
 
-1. 首次启动填写自定义名称、服务器地址和公钥。
-2. 在「分享范围」里选择屏幕，点击「开始分享」，复制本次 9 位分享 ID 给对方。观看者选择「观看屏幕」，输入 ID 并点击「请求观看」。
-3. 手动审批时，分享者核对请求和屏幕范围后点击「允许观看」。画面包括所选屏幕上的窗口、通知和光标。单屏优先使用 DXGI 桌面复制，旋转屏幕、合并多屏或无法使用 DXGI 时使用 GDI。画面采用 H.264 编码，支持最高 3840×2160，目标帧率最高 144 FPS。观看端用滚轮缩放、拖动平移、F11 切换全屏、Esc 退出全屏。
-4. 观看者点击「退出观看」释放自己的名额。分享端点击「停止分享」、锁屏或关闭后，本次房间结束。应用只传输画面与必要的协议消息。
+| 现象 | 建议检查 |
+| --- | --- |
+| 无法生成分享 ID | 对照日志核对公钥，检查基础端口的 UDP 转发和防火墙 |
+| 直连可用，中转失败 | 检查第二个 TCP 端口是否可达，以及两个主机端口是否连续 |
+| 日志出现 `Relay paired`，客户端却显示直连 | 中转可能是备用线路。以观看端悬浮窗显示的线路为准 |
+| 手机打不开邀请链接 | 检查节点的「网页地址」、HTTPS 证书、站点根路径和 `/ws` 代理 |
+| 网页能观看，无法发起分享 | 核对 `MESH_WEB_SHARE_TOKEN`、服务端启用日志和浏览器的屏幕捕获权限 |
+| 网页获批后没有画面 | 确认分享者未暂停，点击「重新请求画面」。浏览器会尝试关键帧、软件解码和降档。双方均为新版网页时还可回退到最高 720p、10 FPS 的 JPEG 模式 |
+| 高帧率时画面卡顿 | 先用单屏、单人、1080p 测试，核对实际编解码设备和上行带宽，再逐步提高画质与帧率 |
+| 观看中切换节点失败 | 核对双方保存的目标地址和公钥，确认观看端能访问目标节点的基础 UDP 端口和两个 TCP 端口 |
 
-### 检查 Windows 更新
+## 开发与测试
 
-点击右上角「关于与源码」→「检查更新」。客户端仅在点击时查询 GitHub 标为 Latest 的 Windows 正式版，支持 Windows 手动设置的系统代理。发现新版后，点击「前往 GitHub 下载」打开该版本的 Release。安装版选择 `Setup.exe` 或 MSI，便携版选择 Windows x64 ZIP。下载完成后退出客户端，再运行安装程序或将便携版解压到新目录。连接失败时可点击「重试」。
+| 路径 | 职责 |
+| --- | --- |
+| [client/lib](client/lib) · [client/windows](client/windows) | Flutter 界面、Windows 窗口与安装程序 |
+| [client/core](client/core) | Rust 屏幕采集、视频编解码、授权与会话管理 |
+| [server/src](server/src) · [server/web](server/web) | 注册、协商、中转、分享鉴权与内置网页 |
+| [protocol](protocol) | 共用消息定义与编解码 |
+| [deploy](deploy) | Dockerfile、Compose 和服务端发布脚本 |
 
-## 4K 高帧率兼容性
+### 构建 Windows 客户端
 
-Windows 0.8.1 和网页 0.3.5 在 4K 高帧率下使用 OpenH264 可识别的 H.264 Level 5.2 编码时间基准，并按目标帧率换算每帧的码率预算。实际拉帧仍按双方协商的 90、120 或 144 FPS 调度。新版 Windows 观看端也兼容旧版 NVENC 分享端输出的 Baseline Level 6.x 参数集。实际帧率取决于采集、编解码和网络性能。
+使用 Flutter 3.24.5、Rust 1.89.0 MSVC x64、Visual Studio 2022 的「使用 C++ 的桌面开发」工作负载和 Windows SDK。将 Flutter 的 `bin` 和 NASM 2.16.03 加入 `PATH`。NASM 用于 OpenH264 的 x64 汇编优化。
 
-## 分享端硬件加速
+在仓库根目录用 PowerShell 执行以下命令。Windows CMake 会编译 Rust DLL 并复制运行库，输出位于 `client/build/windows/x64/runner/Release/`。
 
-Windows 0.8.0 会尝试加载 NVIDIA 驱动自带的 `nvEncodeAPI64.dll`（NVENC API 12.1 或更新）。每位观看者独立使用一个编码会话，实际路径显示在分享页对应的观看者下方。
-
-- `NVENC · 异步 NV12` 表示游戏模式用 D3D11 视频处理器缩放并转换颜色，使用 NVENC 多缓冲异步编码，最多保留四帧进行处理。`NVENC · 异步 GPU 缩放` 使用着色器处理。驱动不支持异步初始化时尝试同步 NVENC。设置进程变量 `MESH_DISABLE_NV12=1` 可禁用 NV12 路径。分享页每秒抽样显示采集、缩放提交和编码耗时，后者包括 GPU 排队及等待结果的时间，缩放提交仅计 CPU 提交耗时。
-- Windows 观看端优先使用 Media Foundation 的 D3D11 硬解，悬浮窗显示核显、独显或 CPU 以及解码到可显示像素的耗时。无法硬解时回退 OpenH264，自动模式下还会在连续三帧超出目标间隔时回退。设置 `MESH_DISABLE_DXVA=1` 可禁用硬解。
-- `NVENC · GPU 缩放` 表示在 NVIDIA 显卡上通过 DXGI 采集单屏，使用 D3D11 在显存内缩放和合成光标，然后进行 H.264 硬编码。
-- `NVENC 硬编码` 表示在内存中完成采集与合成，再上传给 NVIDIA 编码器。多屏总览、跨显卡和 GDI 采集可使用此路径。
-- `OpenH264 软编码` 表示使用 CPU 编码。缺少兼容显卡、驱动不支持、硬件会话用尽或编码失败时自动回退。排查驱动问题时，可在启动客户端前设置进程环境变量 `MESH_DISABLE_NVENC=1`，让自动模式使用软件编码。
-
-在 Windows 任务管理器的「性能 → GPU」中选择「视频编码」查看专用引擎负载。实际帧率还取决于观看端请求、采集刷新频率、网络和解码速度。网页 0.3.3 分享时优先请求 WebCodecs 硬件编码，并保留软件重试和兼容模式，具体加速设备由浏览器选择。
-
-## 临时暂停分享
-
-分享者点击「暂停分享」后，客户端停止采集桌面和光标，发送黑屏替换最后一帧并保持连接。0.5.1 及更新版本的观看端会显示「对方已暂停分享」，0.5.0 观看端显示黑屏。暂停期间可以在分享端重新选择屏幕，点击「继续分享」才会发送新画面。会话保持连接时沿用原授权、线路和画质。点击「停止分享」或锁屏仍会结束会话。
-
-## 分享和切换多块屏幕
-
-在 Windows 的「扩展这些显示器」模式下，分享首页默认选中主屏。双屏和三屏时可在首页直接点选屏幕。示意图按实际桌面布局绘制，高亮部分表示对应屏幕，勾号表示当前选择。窗口较小或屏幕更多时，点击「分享范围」按编号、位置和分辨率选择。等待请求和允许观看前都可以调整。选择「全部屏幕」会按 Windows 的布局合成一幅画面，屏幕之间的空隙显示为黑色，画质上限作用于合成后的整幅画面。
-
-分享中点击「切换分享屏幕」即可直接切换，观看者会沿用当前连接、画质和目标帧率，画面比例改变时自动恢复适合窗口的缩放。分享范围始终由分享者决定。显示器断开或桌面布局变化会停止本次分享，请重新核对范围并授权。结束后默认恢复主屏。
-
-## 观看时选择屏幕
-
-双方使用 0.6.0 或更新版本，且分享者选择「全部屏幕」时，观看窗口底部会出现「全部屏幕」菜单。点击后按屏幕编号、相对位置和分辨率选择一块屏幕。小窗口中可点击显示器图标，全屏时也可以切换。
-
-单屏观看时，分享端只采集并编码选中的显示器，当前画质上限用于这块屏幕。选择「全部屏幕」即可返回桌面总览。分享者改为只分享一块屏幕时，菜单会收起，观看端自动跟随分享者。旧版本组合继续显示分享端发送的画面。
-
-## 管理中转服务器
-
-在「分享我的屏幕」或「观看屏幕」首页，点击底部的服务器名称，在下拉菜单中直接选择目标服务器。勾号表示当前选择。切换后会记住选择，地址或公钥发生变化时会清空原来的分享 ID。
-
-下拉菜单的「添加服务器」可保存并启用新服务器。点击右上角齿轮可管理所有服务器，铅笔按钮用于重命名或更新连接信息，删除前会提示确认。
-
-## 观看中切换地区
-
-1. 双方在首页提前保存希望使用的节点。每台节点使用自己的地址和公钥。同一节点在两端填写的地址、基础端口和公钥须一致，名称和排列顺序可不同。初次连接时双方选用同一台服务器。
-2. 观看过程中点击底部左侧的地球图标或节点名称，选择目标地区。全屏时也可以操作。从直连选择节点后会转为中转。要回到直连，在悬浮窗的线路菜单选择可用的直连线路。
-3. 界面显示「正在切换到…」时，客户端通过当前加密连接协商目标节点，并在目标节点建立新连接。新线路通过验证并收到可解码画面后，工具栏显示新节点。整个过程沿用此次授权，保留画质和目标帧率。切换只影响本次观看，首页默认服务器独立保存。
-
-如果切换失败，请检查双方是否都保存了相同节点，并核对目标服务器的公钥、基础端口 TCP/UDP 和下一端口 TCP。切换过程中观看端需要访问新节点的 UDP 注册端口。原线路仍可用时，注册、配对或验证失败会继续使用原线路。节点之间无需共享私钥或数据库。
-
-配置保存在 `%APPDATA%\PictrelMesh\server.json`。旧版的地址和公钥会作为「默认服务器」载入，首次保存或切换时写为多服务器列表。
-
-## 切换主题
-
-点击主窗口右上角或观看工具栏的「切换主题」，选择「深色模式」「浅色模式」或「跟随系统」。默认跟随 Windows 的应用模式。切换立即生效，偏好保存在 `%APPDATA%\PictrelMesh\theme.txt`，重启后自动恢复。主题只影响本机客户端界面，观看画面保留原色。
-
-## 观看时切换线路、画质和帧率
-
-画面左上角的悬浮窗可以拖动。小窗口默认仅显示当前线路和往返延迟，点击箭头展开或收起指标，点击底部心电图按钮可以隐藏或显示。全屏时也能操作。线路菜单列出本次会话已连通的线路及各自最近一次测得的往返时间。选择「自动」时优先直连，只有一条线路时使用该线路。服务器强制中转、网络无法打洞或某条线路已断开时，该线路会标为不可用。重新连接会重新探测。
-
-客户端在授权后同时尝试直连和中转，画面只在当前线路传输，备用线路仅交换小型探测消息。切换时无需新的分享 ID。服务端日志中的 `Relay paired` 也可能表示备用线路已就绪，实际传输路线以悬浮窗为准。
-
-在悬浮窗底部的画质菜单选择分辨率上限。点击「目标帧率」可选 15、24、30、60、90、120、144 FPS。默认使用 1080p 和 60 FPS，画质与帧率可独立切换。切换后在「帧率」一行查看实际解码速度。Windows 0.7.2 和网页 0.3.2 会同步分享端的帧率上限。观看目标高于上限时会显示「分享端上限」，调整上限后自动更新请求频率。高延迟链路按基础往返时间和实际目标帧率计算在途请求数，最多 38 个。网页采集会向浏览器请求最高 144 FPS，实际采集速度由浏览器和屏幕决定。实测解码帧率包含画面相同的帧，屏幕实际刷新速度还受显示器限制。提高目标帧率会增加带宽和处理器负载，实际流畅度还受两端性能、网络和屏幕刷新率影响。
-
-| 画质 | 最高分辨率 | 30 FPS 时的目标码率 |
-| --- | --- | --- |
-| 流畅 | 960 × 540 | 0.9 Mbps |
-| 均衡 | 1280 × 720 | 2 Mbps |
-| 高清（默认） | 1920 × 1080 | 5 Mbps |
-| 1440p | 2560 × 1440 | 9 Mbps |
-| 4K | 3840 × 2160 | 18 Mbps |
-
-画面保持原始比例，低于上限时使用原屏尺寸。采集和编码在线程中独立运行，请求窗口根据基础往返时间限制在途帧数量，网络拥塞时自动收缩，避免高分辨率和高帧率把延迟推高。帧率和码率按最近约一秒内解码的帧数和收到的 H.264 数据量计算。延迟为观看端通过对应线路向分享端发送探测并收到响应的往返时间，包含应用排队时间。解码一栏为最近一帧在接收端解码和转换像素的耗时。静止画面下实际码率可能远低于目标。
-
-## 运维
-
-- 通过 `docker compose ps` 和 `docker compose logs -f` 查看状态。正常断开后会记录转发字节数。共享 ID 生成失败时检查公钥和第一端口的 UDP 转发，直连可用但中转失败时检查第二端口的 TCP 转发。
-- 命名卷 `mesh-data` 挂载在 `/data`，包含 `server.key` 及最近 1024 个已经用过的临时注册公钥。在线地址、待确认请求和会话密钥仅存在内存。保管好数据卷，服务器私钥只应留在受保护的服务器或备份中。更换卷会导致公钥变化。
-- 升级前停止服务并备份命名卷，恢复时将卷还原到同一 Compose 项目。保持项目名（默认取自目录名）一致。可以用 `docker compose -p <原项目名>` 指定。使用新版 Compose 执行 `docker compose up -d`。普通停服使用 `docker compose down`，`-v` 会删除数据卷。
-- 本版本为自建场景设计。服务器公钥用于确认服务器身份，持有公钥的使用者都能申请注册。建议仅允许需要使用的网络访问。涉及跨网络的部署，应使用实际的两台设备验证直连与强制中转。
-
-## 从源码构建客户端
-
-使用 Rust 1.89 MSVC x64、Flutter 3.24.5、Visual Studio 2022 桌面 C++ 工作负载和 Windows SDK。建议在首次构建前将 NASM 2.16.03 加入 PATH，以启用 OpenH264 的 x64 汇编优化。客户端使用 Windows SDK 提供的 D3D11、DXGI 和 Flutter 原生纹理接口。在项目根目录运行
-
-```sh
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
-cd client
-flutter pub get
+```powershell
+cargo test --workspace --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
+Set-Location client
+flutter config --enable-windows-desktop
+flutter pub get --enforce-lockfile
 flutter analyze
 flutter test
 flutter build windows --release
+Set-Location ..
 ```
 
-Windows CMake 会构建 Rust DLL 和复制运行库。输出目录为 `client/build/windows/x64/runner/Release/`。请将 Flutter SDK 的 `bin` 目录加入 `PATH`。如果同时安装了 Visual Studio 2026，Flutter 3.24.5 可能误选 2019 生成器。建议在仅安装 Visual Studio 2022 的构建环境中编译。
+要测试直连失败后的回退，请在本机默认端口启动服务端，使用 `ALWAYS_USE_RELAY=N`，把日志中的公钥赋给环境变量 `MESH_TEST_PUBLIC_KEY`，在解锁的 Windows 桌面执行 `cargo test -p pictrelmesh-core direct_unavailable -- --ignored`。该测试通过本机中转主屏的加密画面，收到首帧后断开。
 
-在仓库根目录用 PowerShell 7.3+ 和 .NET 10 SDK 打包已编译的 Windows 客户端。
+### 打包和检测安装程序
+
+安装 .NET 10 SDK 和 PowerShell 7.3+。首次打包时安装固定版本的 `vpk`，随后在仓库根目录运行构建脚本。
 
 ```powershell
 dotnet tool install --global vpk --version 1.2.161
 pwsh -File client/windows/installer/Build.ps1
 ```
 
-`dist/vpk/` 包含便携 ZIP、由 `vpk pack --msi` 生成并定制的 MSI，以及内嵌该 MSI 的 `Setup.exe`。两种安装方式共用 Windows Installer 的卸载记录。静默安装可用 `Setup.exe --silent --installto "D:\Apps\PictrelMesh"` 或 `msiexec /i "安装包.msi" /qn VELOPACK_INSTALLDIR="D:\Apps\PictrelMesh"`。静默卸载默认保留配置，显式删除可用 `msiexec /x "安装包.msi" /qn DELETECONFIG=1`。
+`dist/vpk/` 包含便携 ZIP、通过 `vpk pack --msi` 生成并定制的 MSI，以及内嵌同一份 MSI 的 `Setup.exe`。两种安装方式共用 Windows Installer 的卸载记录。
 
-运行自动回退集成测试时，需启动本机默认端口 Docker 服务，关闭强制中转，并用环境变量 `MESH_TEST_PUBLIC_KEY` 提供日志里的公钥。在解锁的 Windows 桌面执行 `cargo test -p pictrelmesh-core direct_unavailable -- --ignored`。该测试会通过本机 Docker 转发主屏的加密画面，接收首帧后断开。
+在未安装 PictrelMesh、没有个人配置的测试账户中运行 `pwsh -File client/windows/installer/Test.ps1`。脚本会实际安装和卸载两个包，检查目录补全、快捷方式、文件哈希、配置保留与可选清理。
+
+<details>
+<summary>静默安装和卸载示例</summary>
+
+在安装包所在目录运行，文件名请替换为实际名称。以下示例显式指定完整路径，适用于 `v0.10.7` 和主分支构建。安装时选择 EXE 或 MSI 其中一种。
+
+```powershell
+.\PictrelMesh-0.10.7-Windows-x64-Setup.exe --silent --installto "D:\Apps\PictrelMesh"
+```
+
+```powershell
+msiexec.exe /i "PictrelMesh-0.10.7-Windows-x64.msi" /qn VELOPACK_INSTALLDIR="D:\Apps\PictrelMesh"
+```
+
+静默卸载默认保留配置。需要同时删除当前用户的三项配置时，在下列命令末尾追加 `DELETECONFIG=1`。
+
+```powershell
+msiexec.exe /x "PictrelMesh-0.10.7-Windows-x64.msi" /qn
+```
+
+</details>
+
+### GitHub Actions 与发布
+
+**只做检测**　打开 [Windows release](https://github.com/nulijiazaizhong/pictrelmesh/actions/workflows/windows-release.yml)，点击 **Run workflow**，选择 `main`，**将 `tag` 留空**。工作流会检查版本、运行 Flutter 分析和测试、编译客户端、打包并验证安装与卸载，最后上传 `PictrelMesh-Windows-x64` 产物。
+
+**发布 Windows 正式版**　同步更新 `client/pubspec.yaml`、`client/core/Cargo.toml`、`Cargo.lock` 和 `client/lib/updates.dart` 中的客户端版本，更新 `NOTICE` 和本文下载链接。测试通过并推送到 `main` 后，推送对应的小写 `v` 标签，例如 `v0.10.8`。手动发布时 `tag` 必须是远程已存在、尚未发布的标签，大小写和版本号须完全一致。
+
+**发布服务端**　网页资源随 Rust 二进制编译，修改网页后需重建镜像。更新 `server/Cargo.toml`、锁文件、`deploy/.env.example`、`NOTICE` 和下载链接。在已登录 Docker Hub、工作区干净且与 `origin/main` 一致的环境中，用 PowerShell 7.4+ 执行 `pwsh -File deploy/publish-server.ps1`。脚本构建并验证镜像，推送 `server-v<版本>` 标签，等 [服务端工作流](.github/workflows/server-release.yml) 发布源码和 `compose.yml` 后再推送 Docker Hub 的 `latest`。
 
 ## 源码与许可
 
-项目使用 GNU AGPL-3.0。上游版本与改动见 `NOTICE`，许可见 `LICENSE` 和 `licenses/`。PictrelMesh 在 RustDesk 消息基础上扩展了只读授权和配对流程，请配套使用本项目客户端和服务端。
+PictrelMesh 使用 [GNU AGPL v3](LICENSE)。项目基于 RustDesk 的消息定义扩展了只读授权和配对流程，请配套使用 PictrelMesh 客户端和服务端。上游版本、修改说明和第三方许可见 [NOTICE](NOTICE) 与 [licenses](licenses)。浏览器客户端随包提供 `libsodium` 和 `libsodium-wrappers` 0.8.2。
 
-在 Windows「关于与源码」中点击「打开 Release」，或在网页页脚点击「本版源码」，进入对应版本的 [GitHub Releases](https://github.com/nulijiazaizhong/pictrelmesh/releases)。选择 **Assets → Source code (zip)** 或 **Source code (tar.gz)** 即可下载该提交的完整仓库。旧的 `/source.tar.gz` 地址会跳转到当前服务端的 Release。自行修改并分发时，请将源码入口指向自己的对应版本。
-
-## 发布新版本
-
-两端独立发布。先更新对应版本、锁文件、`NOTICE` 和本文下载链接，完成测试后将提交推送到 `main`。
-
-- **Windows** 同步更新 `client/pubspec.yaml`、`client/core/Cargo.toml` 和 `client/lib/updates.dart` 的 `appVersion`。推送对应的 `v主版本.次版本.补丁版本` 标签，或在 Actions → Windows release → Run workflow 填写已推送的标签。留空标签时只构建所选分支并上传 Actions 产物。工作流在 Windows Server 2022 上检查版本，分析、测试并编译客户端，使用 `vpk` 打包，验证两种安装方式、文件一致性和卸载选项。有标签时将 EXE、MSI 和便携 ZIP 发布到同名 Release。
-- **服务端** 变更服务端、内置网页、共享协议或镜像构建依赖时，更新 `server/Cargo.toml` 和 `deploy/.env.example` 的版本。在已登录 Docker Hub 的本机用 PowerShell 7.4+ 运行 `pwsh -File deploy/publish-server.ps1`。脚本从 `origin/main` 对应的本地提交构建并启动 Linux amd64 镜像，核对源码链接，推送 `server-v<版本>` 标签。GitHub Actions 发布源码和 `compose.yml` 后，脚本将已验证的镜像推送到 Docker Hub 的 `latest`。仅更新客户端时只推送客户端标签。
+可从 Windows「关于与源码」、网页页脚「本版源码」或 [GitHub Releases](https://github.com/nulijiazaizhong/pictrelmesh/releases) 打开对应版本，在 **Assets** 下载 `Source code (zip)` 或 `Source code (tar.gz)`。自行修改并分发时，请将源码入口指向所分发版本的对应源码。

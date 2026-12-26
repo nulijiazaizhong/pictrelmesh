@@ -5,8 +5,9 @@ $version = (Select-String -Path "$root/client/pubspec.yaml" -Pattern '^version: 
 $base = "$root\dist\vpk\PictrelMesh-$version-Windows-x64"
 $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\MSI:PictrelMesh'
 $link = Join-Path ([Environment]::GetFolderPath('Programs')) 'PictrelMesh.lnk'
+$uninstallLink = Join-Path ([Environment]::GetFolderPath('Programs')) '卸载 PictrelMesh.lnk'
 $config = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'PictrelMesh'
-if ((Test-Path $key) -or (Test-Path $link) -or (Test-Path $config) -or (Get-Process pictrelmesh -ErrorAction SilentlyContinue)) {
+if ((Test-Path $key) -or (Test-Path $link) -or (Test-Path $uninstallLink) -or (Test-Path $config) -or (Get-Process pictrelmesh -ErrorAction SilentlyContinue)) {
     throw 'Run installer tests on a clean account without PictrelMesh or its settings'
 }
 function Invoke-Installer($File, $Arguments) {
@@ -21,13 +22,24 @@ $settings = 'server.json', 'share.json', 'theme.txt'
 New-Item -ItemType Directory -Path $config | Out-Null
 foreach ($file in $settings + 'unrelated.txt') { Set-Content "$config/$file" $test.Name -NoNewline }
 foreach ($format in 'exe', 'msi') {
-    $dir = "$test\新目录 $format\PictrelMesh"
+    $parent = "$test\新目录 $format\tooks"
+    $dir = "$parent\PictrelMesh"
     if ($format -eq 'exe') {
-        Invoke-Installer "$base-Setup.exe" "--silent --installto `"$dir`""
+        Invoke-Installer "$base-Setup.exe" "--silent --installto `"$parent`""
     } else {
         Invoke-Installer msiexec.exe "/i `"$base.msi`" /qn /norestart VELOPACK_INSTALLDIR=`"$dir`""
     }
     $app = Get-ItemProperty $key
+    $localLink = "$dir\卸载 PictrelMesh.lnk"
+    $shell = New-Object -ComObject WScript.Shell
+    foreach ($path in $uninstallLink, $localLink) {
+        if (!(Test-Path -LiteralPath $path)) { throw "Missing uninstall shortcut: $path" }
+        $shortcut = $shell.CreateShortcut($path)
+        if ((Split-Path $shortcut.TargetPath -Leaf) -ne 'msiexec.exe' -or
+            $shortcut.Arguments -ne (($app.UninstallString -replace '^msiexec.exe ', '') + ' PM_UNINSTALL=1')) {
+            throw "Incorrect uninstall command: $path"
+        }
+    }
     if ($app.DisplayVersion -ne $version -or $app.InstallLocation.TrimEnd('\') -ne $dir -or
         $app.UninstallString -notmatch '^msiexec.exe /i \{[0-9A-F-]+\}$' -or !(Test-Path $link) -or
         !(Test-Path "$dir/.msi-installed") -or !(Test-Path "$dir/PictrelMesh.exe")) { throw 'Registration failed' }
@@ -43,7 +55,8 @@ foreach ($format in 'exe', 'msi') {
         $options += ' DELETECONFIG=1'
     }
     Invoke-Installer msiexec.exe "$options /norestart"
-    if ((Test-Path $key) -or (Test-Path $link) -or (Test-Path "$dir/current") -or (Test-Path "$dir/PictrelMesh.exe")) {
+    if ((Test-Path $key) -or (Test-Path $link) -or (Test-Path $uninstallLink) -or (Test-Path $localLink) -or
+        (Test-Path "$dir/current") -or (Test-Path "$dir/PictrelMesh.exe")) {
         throw 'Uninstall left files or registration behind'
     }
     if ($format -eq 'exe' -and (Test-Path $dir)) { throw 'Empty installation directory left behind' }
