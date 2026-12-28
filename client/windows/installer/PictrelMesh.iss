@@ -1,4 +1,4 @@
-#ifndef MyAppVersion
+﻿#ifndef MyAppVersion
 #error MyAppVersion must be provided with /DMyAppVersion=<version>
 #endif
 #ifndef PayloadDir
@@ -17,7 +17,11 @@ AppVersion={#MyAppVersion}
 AppPublisher=PictrelMesh contributors
 AppPublisherURL=https://github.com/nulijiazaizhong/pictrelmesh
 DefaultDirName={localappdata}\PictrelMesh
+DisableDirPage=no
+AppendDefaultDirName=no
+DefaultGroupName=PictrelMesh
 DisableProgramGroupPage=yes
+VersionInfoVersion={#MyAppVersion}.0
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -35,7 +39,8 @@ Source: "{#PayloadDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
 
 [Icons]
 Name: "{group}\PictrelMesh"; Filename: "{app}\pictrelmesh.exe"; WorkingDir: "{app}"; IconFilename: "{app}\pictrelmesh.exe"
-Name: "{group}\卸载 PictrelMesh"; Filename: "{uninstallexe}"; IconFilename: "{uninstallexe}"
+Name: "{group}\卸载 PictrelMesh"; Filename: "{uninstallexe}"
+Name: "{app}\卸载 PictrelMesh"; Filename: "{uninstallexe}"
 
 [Code]
 function HasPictrelMeshSuffix(const Path: String): Boolean;
@@ -46,16 +51,23 @@ begin
   Result := CompareText(ExtractFileName(NormalizedPath), 'PictrelMesh') = 0;
 end;
 
-function PrepareToInstall(var NeedsRestart: Boolean): String;
+function NextButtonClick(CurPageID: Integer): Boolean;
 begin
-  if not HasPictrelMeshSuffix(WizardDirValue) then
-    WizardDirValue := AddBackslash(WizardDirValue) + 'PictrelMesh';
-  Result := '';
+  if (CurPageID = wpSelectDir) and not HasPictrelMeshSuffix(WizardDirValue) then
+    WizardForm.DirEdit.Text := AddBackslash(WizardDirValue) + 'PictrelMesh';
+  Result := True;
 end;
 
 function ShouldDeleteConfig: Boolean;
+var
+  I: Integer;
 begin
-  Result := CmdLineParamExists('/DELETECONFIG') or CmdLineParamExists('/DELETECONFIG=1');
+  Result := True;
+  for I := 1 to ParamCount do
+    if (CompareText(ParamStr(I), '/DELETECONFIG') = 0) or
+       (CompareText(ParamStr(I), '/DELETECONFIG=1') = 0) then
+      Exit;
+  Result := False;
 end;
 
 procedure DeleteOptionalConfig;

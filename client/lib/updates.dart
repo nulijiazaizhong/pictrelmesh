@@ -28,12 +28,10 @@ String? newerWindowsVersion(String? location, String current) {
   return null;
 }
 
-bool isInstalledWindows(Uri executable, bool Function(String) fileExists) {
-  return [
-    File.fromUri(executable.resolve('../.msi-installed')).path,
-    File.fromUri(executable.resolve('Uninstall.exe')).path,
-    File.fromUri(executable.resolve('../unins000.exe')).path,
-  ].any(fileExists);
+bool isInstalledWindows(Uri executable) {
+  return File.fromUri(executable.resolve('unins000.exe')).existsSync() ||
+      File.fromUri(executable.resolve('../.msi-installed')).existsSync() ||
+      File.fromUri(executable.resolve('Uninstall.exe')).existsSync();
 }
 
 String? httpsProxy(String settings) {
@@ -118,7 +116,7 @@ class _UpdateCheckState extends State<UpdateCheck> {
     final colors = Theme.of(context).colorScheme;
     if (version != null) {
       final executable = File(Platform.resolvedExecutable).uri;
-      final installed = isInstalledWindows(executable, File.existsSync);
+      final installed = isInstalledWindows(executable);
       final url = '$releasesUrl/tag/v$version';
       return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Semantics(

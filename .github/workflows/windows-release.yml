@@ -47,11 +47,17 @@ jobs:
             choco install nasm --version=2.16.03 -y
             "$env:ProgramFiles\NASM" >> $env:GITHUB_PATH
           }
-          choco install innosetup --version=6.7.3 -y
-          "${env:ProgramFiles(x86)}\Inno Setup 6" >> $env:GITHUB_PATH
-          if (!(Get-Command ISCC.exe -ErrorAction SilentlyContinue)) {
-            throw 'Inno Setup compiler was not installed'
+          $setup = "$env:RUNNER_TEMP\innosetup-6.7.3.exe"
+          $inno = "$env:RUNNER_TEMP\Inno Setup 6"
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe' -OutFile $setup
+          if ((Get-FileHash $setup -Algorithm SHA256).Hash -ne '9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732') {
+            throw 'Inno Setup checksum mismatch'
           }
+          $process = Start-Process $setup -Wait -PassThru -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /PORTABLE=1 /DIR=`"$inno`""
+          if ($process.ExitCode -or !(Test-Path "$inno\ISCC.exe")) {
+            throw "Inno Setup installation failed ($($process.ExitCode))"
+          }
+          $inno >> $env:GITHUB_PATH
       - name: Build and test client
         working-directory: client
         run: |
@@ -70,7 +76,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: PictrelMesh-Windows-x64
-          path: dist/vpk/*
+          path: |
+            dist/vpk/PictrelMesh-${{ steps.version.outputs.version }}-Windows-x64-Setup.exe
+            dist/vpk/PictrelMesh-${{ steps.version.outputs.version }}-Windows-x64.zip
           if-no-files-found: error
     outputs:
       version: ${{ steps.version.outputs.version }}

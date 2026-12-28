@@ -97,9 +97,12 @@ try {
         }
     }
 } finally {
-    if (Test-Path $config) {
-        Remove-Item "$config/unrelated.txt" -ErrorAction SilentlyContinue
-        Remove-Item -LiteralPath $config -Recurse -Force -ErrorAction SilentlyContinue
+    foreach ($file in $settings + 'unrelated.txt') {
+        $path = Join-Path $config $file
+        if ((Test-Path -LiteralPath $path) -and (Get-Content -LiteralPath $path -Raw) -ceq $test.Name) {
+            Remove-Item -LiteralPath $path
+        }
     }
-    Remove-Item -LiteralPath $test.FullName -Recurse -Force -ErrorAction SilentlyContinue
+    if ((Test-Path $config) -and !(Get-ChildItem -LiteralPath $config -Force)) { [IO.Directory]::Delete($config) }
+    if (!(Get-AppEntry)) { Remove-Item -LiteralPath $test.FullName -Recurse -Force }
 }

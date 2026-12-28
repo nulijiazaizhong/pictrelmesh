@@ -265,7 +265,7 @@ Set-Location ..
 
 ### 打包和检测安装程序
 
-安装 Inno Setup 6 和 PowerShell 7.3+，随后在仓库根目录运行构建脚本。
+安装 Inno Setup 6.7.3 或 7 和 PowerShell 7.3+，随后在仓库根目录运行构建脚本。脚本优先使用 `PATH` 中的 `ISCC.exe`，也会从注册表查找自定义安装位置。GitHub Actions 从 Inno Setup 官方 GitHub 发布页下载 6.7.3 并校验 SHA-256。
 
 ```powershell
 pwsh -File client/windows/installer/Build.ps1

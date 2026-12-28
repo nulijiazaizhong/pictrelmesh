@@ -30,16 +30,13 @@ void main() {
   });
 
   test('识别 Inno Setup 安装程序的卸载文件', () {
-    final executable = File.fromUri(
-        Directory.systemTemp.uri.resolve('PictrelMesh/pictrelmesh.exe')).uri;
-    final checked = <String>[];
-    expect(
-        isInstalledWindows(executable, (path) {
-          checked.add(path);
-          return path.endsWith('unins000.exe');
-        }),
-        isTrue);
-    expect(checked.any((path) => path.endsWith('unins000.exe')), isTrue);
+    final dir = Directory.systemTemp.createTempSync('pictrelmesh-');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final executable = dir.uri.resolve('PictrelMesh/pictrelmesh.exe');
+    File.fromUri(dir.uri.resolve('unins000.exe')).createSync();
+    expect(isInstalledWindows(executable), isFalse);
+    File.fromUri(executable.resolve('unins000.exe')).createSync(recursive: true);
+    expect(isInstalledWindows(executable), isTrue);
   });
 
   test('按 Windows HTTPS 代理设置访问发布页', () {
