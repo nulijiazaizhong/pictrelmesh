@@ -384,7 +384,7 @@ dependencies = [
 
 [[package]]
 name = "pictrelmesh-core"
-version = "0.10.8"
+version = "0.10.9"
 dependencies = [
  "anyhow",
  "base64",

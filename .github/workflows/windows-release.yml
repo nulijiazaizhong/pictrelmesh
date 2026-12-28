@@ -100,4 +100,4 @@ jobs:
           VERSION: ${{ needs.windows.outputs.version }}
         run: |
           $base = "PictrelMesh-$env:VERSION-Windows-x64"
-          gh release create "v$env:VERSION" "$base-Setup.exe" "$base.zip" --verify-tag --latest --title "PictrelMesh Windows $env:VERSION" --notes 'Windows 10/11 x64 提供 Inno Setup 安装包和 ZIP 便携版。安装包支持选择安装目录、开始菜单快捷方式和静默安装，卸载默认保留个人配置。便携版请解压 ZIP 后运行 pictrelmesh.exe。本版源码见 Assets 下的 Source code。'
+          gh release create "v$env:VERSION" "$base-Setup.exe" "$base.zip" --verify-tag --latest --title "PictrelMesh Windows $env:VERSION" --notes 'Windows 10/11 x64 用户可下载 Setup.exe 安装，或将 ZIP 解压到独立目录运行 pictrelmesh.exe。首次从旧版 MSI、内嵌 MSI 的 EXE 或 NSIS 安装版迁移到 Inno Setup 时，请先退出并卸载旧版，保留个人配置，再运行新版安装包。安装向导支持自选目录、开始菜单快捷方式和静默安装，卸载默认保留个人配置。本版源码见 Assets 下的 Source code。'
