@@ -12,23 +12,22 @@ PictrelMesh 是一款可自建服务的只读屏幕分享工具。Windows 客户
 
 ### Windows 10 / 11 x64
 
-[Windows 正式版 v0.10.8](https://github.com/nulijiazaizhong/pictrelmesh/releases/tag/v0.10.8) 提供三种下载，任选一种即可。
+[Windows 正式版 v0.10.8](https://github.com/nulijiazaizhong/pictrelmesh/releases/tag/v0.10.8) 提供两种下载，任选一种即可。
 
 | 下载 | 使用方式 |
 | --- | --- |
-| [EXE 安装包](https://github.com/nulijiazaizhong/pictrelmesh/releases/download/v0.10.8/PictrelMesh-0.10.8-Windows-x64-Setup.exe) | 双击运行安装向导，从开始菜单启动 |
-| [MSI 安装包](https://github.com/nulijiazaizhong/pictrelmesh/releases/download/v0.10.8/PictrelMesh-0.10.8-Windows-x64.msi) | 直接使用 Windows Installer，支持命令行部署 |
+| [EXE 安装包](https://github.com/nulijiazaizhong/pictrelmesh/releases/download/v0.10.8/PictrelMesh-0.10.8-Windows-x64-Setup.exe) | Inno Setup 安装向导，从开始菜单启动 |
 | [ZIP 便携版](https://github.com/nulijiazaizhong/pictrelmesh/releases/download/v0.10.8/PictrelMesh-0.10.8-Windows-x64.zip) | 完整解压到独立目录，运行 `pictrelmesh.exe` |
 
-EXE 和 MSI 为当前用户安装，默认目录为 `%LOCALAPPDATA%\PictrelMesh`。从旧版 NSIS 安装包迁移时，先退出并卸载旧版，保留个人配置。
+EXE 为当前用户安装，默认目录为 `%LOCALAPPDATA%\PictrelMesh`。从旧版 NSIS 安装包迁移时，先退出并卸载旧版，保留个人配置。
 
 **自定义安装目录**　在确认页输入路径或点击「浏览」。选择 `E:\tooks` 后，安装向导会自动补全并创建 `E:\tooks\PictrelMesh`。如果选择的文件夹已经名为 `PictrelMesh`，安装程序会直接使用它。
 
 ### 更新、卸载与配置
 
 - **更新**　在「关于与源码」中点击「检查更新」，客户端会查询 [GitHub 最新正式版](https://github.com/nulijiazaizhong/pictrelmesh/releases/latest)。下载后退出客户端，再运行安装程序，或将便携版解压到新目录。
-- **卸载**　在 Windows「设置 → 应用」中找到 PictrelMesh，进入维护向导并选择「删除」。也可以直接打开开始菜单或安装目录中的「卸载 PictrelMesh」快捷方式，进入卸载确认页。
-- **保留配置**　卸载默认保留个人配置。只有勾选「同时删除当前用户的服务器、分享和主题配置」才会删除下表中的文件。安装版和便携版共用这些配置。
+- **卸载**　在 Windows「设置 → 应用」中找到 PictrelMesh，选择卸载。也可以直接打开开始菜单或安装目录中的「卸载 PictrelMesh」快捷方式。
+- **保留配置**　卸载默认保留个人配置。使用卸载程序的 `/DELETECONFIG=1` 参数才会删除下表中的三个配置文件。安装版和便携版共用这些配置。
 
 | `%APPDATA%\PictrelMesh` 下的文件 | 保存内容 |
 | --- | --- |
@@ -266,34 +265,29 @@ Set-Location ..
 
 ### 打包和检测安装程序
 
-安装 .NET 10 SDK 和 PowerShell 7.3+。首次打包时安装固定版本的 `vpk`，随后在仓库根目录运行构建脚本。
+安装 Inno Setup 6 和 PowerShell 7.3+，随后在仓库根目录运行构建脚本。
 
 ```powershell
-dotnet tool install --global vpk --version 1.2.161
 pwsh -File client/windows/installer/Build.ps1
 ```
 
-`dist/vpk/` 包含便携 ZIP、通过 `vpk pack --msi` 生成并定制的 MSI，以及内嵌同一份 MSI 的 `Setup.exe`。两种安装方式共用 Windows Installer 的卸载记录。
+`dist/vpk/` 包含 Inno Setup 生成的 `PictrelMesh-<version>-Windows-x64-Setup.exe` 和便携版 `PictrelMesh-<version>-Windows-x64.zip`。
 
-在未安装 PictrelMesh、没有个人配置的测试账户中运行 `pwsh -File client/windows/installer/Test.ps1`。脚本会实际安装和卸载两个包，检查目录补全、快捷方式、文件哈希、配置保留与可选清理。
+在未安装 PictrelMesh、没有个人配置的测试账户中运行 `pwsh -File client/windows/installer/Test.ps1`。脚本会实际安装和卸载安装包两次，检查目录补全、快捷方式、文件哈希、配置保留与可选清理。
 
 <details>
 <summary>静默安装和卸载示例</summary>
 
-在安装包所在目录运行，文件名请替换为实际名称。以下两种命令都会安装到 `D:\Apps\PictrelMesh`，任选一种即可。
+在安装包所在目录运行，文件名请替换为实际名称。以下命令会安装到 `D:\Apps\PictrelMesh`。
 
 ```powershell
-.\PictrelMesh-0.10.8-Windows-x64-Setup.exe --silent --installto "D:\Apps"
+.\PictrelMesh-0.10.8-Windows-x64-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="D:\Apps"
 ```
 
-```powershell
-msiexec.exe /i "PictrelMesh-0.10.8-Windows-x64.msi" /qn VELOPACK_INSTALLDIR="D:\Apps\PictrelMesh"
-```
-
-静默卸载默认保留配置。需要同时删除当前用户的三项配置时，在下列命令末尾追加 `DELETECONFIG=1`。
+静默卸载默认保留配置。需要同时删除当前用户的三项配置时，在卸载命令末尾追加 `/DELETECONFIG=1`。
 
 ```powershell
-msiexec.exe /x "PictrelMesh-0.10.8-Windows-x64.msi" /qn
+& "D:\Apps\PictrelMesh\unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DELETECONFIG=1
 ```
 
 </details>

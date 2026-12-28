@@ -38,10 +38,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.24.5'
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '10.0.x'
-      - name: Set up Rust, NASM and Velopack
+      - name: Set up Rust, NASM and Inno Setup
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           rustup toolchain install 1.89.0 --profile minimal
@@ -50,8 +47,11 @@ jobs:
             choco install nasm --version=2.16.03 -y
             "$env:ProgramFiles\NASM" >> $env:GITHUB_PATH
           }
-          dotnet tool install --global vpk --version 1.2.161
-          "$HOME\.dotnet\tools" >> $env:GITHUB_PATH
+          choco install innosetup --version=6.7.3 -y
+          "${env:ProgramFiles(x86)}\Inno Setup 6" >> $env:GITHUB_PATH
+          if (!(Get-Command ISCC.exe -ErrorAction SilentlyContinue)) {
+            throw 'Inno Setup compiler was not installed'
+          }
       - name: Build and test client
         working-directory: client
         run: |
@@ -63,9 +63,9 @@ jobs:
           flutter test
           flutter build windows --release
 
-      - name: Package Windows x64 with vpk
+      - name: Package Windows x64 with Inno Setup
         run: ./client/windows/installer/Build.ps1
-      - name: Test EXE and MSI installation and removal
+      - name: Test Inno Setup installation and removal
         run: ./client/windows/installer/Test.ps1
       - uses: actions/upload-artifact@v4
         with:
@@ -85,11 +85,11 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: PictrelMesh-Windows-x64
-      - name: Publish installers and portable ZIP
+      - name: Publish installer and portable ZIP
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.windows.outputs.version }}
         run: |
           $base = "PictrelMesh-$env:VERSION-Windows-x64"
-          gh release create "v$env:VERSION" "$base-Setup.exe" "$base.msi" "$base.zip" --verify-tag --latest --title "PictrelMesh Windows $env:VERSION" --notes 'Windows 10/11 x64 可任选 Setup.exe 或 MSI 安装。选择父目录后，安装程序会自动补全并创建 PictrelMesh 文件夹。开始菜单和安装目录均提供「卸载 PictrelMesh」快捷方式，卸载默认保留个人配置。便携版请解压 ZIP 后运行 pictrelmesh.exe。本版源码见 Assets 下的 Source code。'
+          gh release create "v$env:VERSION" "$base-Setup.exe" "$base.zip" --verify-tag --latest --title "PictrelMesh Windows $env:VERSION" --notes 'Windows 10/11 x64 提供 Inno Setup 安装包和 ZIP 便携版。安装包支持选择安装目录、开始菜单快捷方式和静默安装，卸载默认保留个人配置。便携版请解压 ZIP 后运行 pictrelmesh.exe。本版源码见 Assets 下的 Source code。'
