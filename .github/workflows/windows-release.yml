@@ -71,7 +71,7 @@ jobs:
 
       - name: Package Windows x64 with Inno Setup
         run: ./client/windows/installer/Build.ps1
-      - name: Test Inno Setup installation and removal
+      - name: Verify directory protection, in-place reinstall and uninstall
         run: ./client/windows/installer/Test.ps1
       - uses: actions/upload-artifact@v4
         with:
@@ -100,4 +100,12 @@ jobs:
           VERSION: ${{ needs.windows.outputs.version }}
         run: |
           $base = "PictrelMesh-$env:VERSION-Windows-x64"
-          gh release create "v$env:VERSION" "$base-Setup.exe" "$base.zip" --verify-tag --latest --title "PictrelMesh Windows $env:VERSION" --notes 'Windows 10/11 x64 用户可下载 Setup.exe 安装，或将 ZIP 解压到独立目录运行 pictrelmesh.exe。首次从旧版 MSI、内嵌 MSI 的 EXE 或 NSIS 安装版迁移到 Inno Setup 时，请先退出并卸载旧版，保留个人配置，再运行新版安装包。安装向导支持自选目录、开始菜单快捷方式和静默安装，卸载默认保留个人配置。本版源码见 Assets 下的 Source code。'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $notes = @'
+          Windows 10/11 x64 用户请下载 Setup.exe，便携版用户请将 ZIP 解压到独立目录。
+
+          - 安装向导自动创建 PictrelMesh 子目录，拒绝覆盖无关的非空目录。可从 Windows 设置、开始菜单或安装目录卸载，默认保留个人配置。
+          - 从 0.10.9 升级请退出客户端并运行新版安装包，沿用原目录。从更早的 MSI 或 NSIS 安装版迁移时，请先卸载旧版并保留配置。
+          - 从 0.10.10 起，安装版启动时自动检查更新。确认下载后，客户端校验安装包大小和 SHA-256，再退出并打开安装向导。
+          '@
+          gh release create "v$env:VERSION" "$base-Setup.exe" "$base.zip" --verify-tag --latest --title "PictrelMesh Windows $env:VERSION" --notes $notes

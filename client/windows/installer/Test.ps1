@@ -53,6 +53,12 @@ $source = "$test\portable"
 Expand-Archive "$base.zip" $source
 $settings = 'server.json', 'share.json', 'theme.txt'
 try {
+    $occupied = New-Item -ItemType Directory -Path "$test\occupied\PictrelMesh" -Force
+    Set-Content "$occupied\LICENSE" $test.Name -NoNewline
+    $blocked = Start-Process "$base-Setup.exe" -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$occupied`"" -Wait -PassThru
+    if (!$blocked.ExitCode -or (Get-AppEntry) -or (Get-Content "$occupied\LICENSE" -Raw) -cne $test.Name) {
+        throw 'Installer accepted an unrelated non-empty directory'
+    }
     foreach ($deleteConfig in $false, $true) {
         New-Item -ItemType Directory -Path $config -Force | Out-Null
         foreach ($file in $settings + 'unrelated.txt') { Set-Content "$config/$file" $test.Name -NoNewline }
@@ -63,7 +69,10 @@ try {
             "$test\新目录 tools"
         }
         $dir = if ($parent -match '\\PictrelMesh$') { $parent } else { "$parent\PictrelMesh" }
+        New-Item -ItemType Directory -Path $parent -Force | Out-Null
+        if (!$deleteConfig) { Set-Content "$parent/LICENSE" $test.Name -NoNewline }
         Invoke-Installer "$base-Setup.exe" "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$parent`""
+        if (!$deleteConfig -and (Get-Content "$parent/LICENSE" -Raw) -cne $test.Name) { throw 'Overwrote parent file' }
 
         $app = Get-AppEntry
         if (!$app) { throw 'Inno Setup uninstall registration is missing' }
@@ -76,10 +85,17 @@ try {
             throw 'Inno Setup registration or shortcuts are incorrect'
         }
         Assert-PayloadMatches $source $dir
+        if (!(Test-Path "$dir/卸载 PictrelMesh.lnk")) { throw 'Missing local uninstall shortcut' }
+        Set-Content "$dir/unrelated.txt" $test.Name -NoNewline
+        Invoke-Installer "$base-Setup.exe" "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$dir`""
+        Assert-PayloadMatches $source $dir
 
         $arguments = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
         if ($deleteConfig) { $arguments += ' /DELETECONFIG=1' }
         Invoke-Installer $uninstaller $arguments
+        if ((Get-Content "$dir/unrelated.txt" -Raw) -cne $test.Name) { throw 'Lost unrelated file' }
+        Remove-Item "$dir/unrelated.txt"
+        if (!(Get-ChildItem $dir -Force)) { [IO.Directory]::Delete($dir) }
         if ((Get-AppEntry) -or (Test-Path $link) -or (Test-Path $uninstallLink) -or (Test-Path $dir)) {
             throw 'Uninstall left files, shortcuts, or registration behind'
         }

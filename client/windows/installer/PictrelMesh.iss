@@ -18,7 +18,10 @@ AppPublisher=PictrelMesh contributors
 AppPublisherURL=https://github.com/nulijiazaizhong/pictrelmesh
 DefaultDirName={localappdata}\PictrelMesh
 DisableDirPage=no
-AppendDefaultDirName=no
+AppendDefaultDirName=yes
+Uninstallable=yes
+CreateUninstallRegKey=yes
+DirExistsWarning=no
 DefaultGroupName=PictrelMesh
 DisableProgramGroupPage=yes
 VersionInfoVersion={#MyAppVersion}.0
@@ -53,9 +56,61 @@ end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
 begin
-  if (CurPageID = wpSelectDir) and not HasPictrelMeshSuffix(WizardDirValue) then
-    WizardForm.DirEdit.Text := AddBackslash(WizardDirValue) + 'PictrelMesh';
+  if CurPageID = wpSelectDir then
+  begin
+    if not HasPictrelMeshSuffix(WizardDirValue) then
+      WizardForm.DirEdit.Text := AddBackslash(WizardDirValue) + 'PictrelMesh'
+    else if HasPictrelMeshSuffix(ExtractFileDir(WizardDirValue)) then
+      WizardForm.DirEdit.Text := ExtractFileDir(WizardDirValue);
+  end;
   Result := True;
+end;
+
+function GetFileAttributes(Path: String): LongWord;
+  external 'GetFileAttributesW@kernel32.dll stdcall';
+
+function IsEmptyDirectory(const Path: String): Boolean;
+var
+  Entry: TFindRec;
+begin
+  Result := False;
+  if FindFirst(AddBackslash(Path) + '*', Entry) then
+  try
+    repeat
+      if (Entry.Name <> '.') and (Entry.Name <> '..') then Exit;
+    until not FindNext(Entry);
+    Result := True;
+  finally
+    FindClose(Entry);
+  end;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Path, Previous, Key: String;
+begin
+  Path := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
+  Result := '请选择独立的 PictrelMesh 安装目录。';
+  if not HasPictrelMeshSuffix(Path) then Exit;
+  Key := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\' +
+    ExpandConstant('{#SetupSetting("AppId")}') + '_is1';
+  if RegQueryStringValue(HKCU, Key, 'InstallLocation', Previous) and
+     (CompareText(RemoveBackslashUnlessRoot(Previous), Path) <> 0) then
+  begin
+    Result := '请在原目录升级，或先卸载已安装的 PictrelMesh。';
+    Exit;
+  end;
+  if DirExists(Path) then
+  begin
+    Result := '该文件夹已被占用，请选择空目录或原安装目录。';
+    if (GetFileAttributes(Path) and $400) <> 0 then Exit;
+    if not IsEmptyDirectory(Path) then
+    begin
+      if (Previous = '') or not FileExists(Path + '\pictrelmesh.exe') or
+         not FileExists(Path + '\unins000.exe') or not FileExists(Path + '\unins000.dat') then Exit;
+    end;
+  end;
+  Result := '';
 end;
 
 function ShouldDeleteConfig: Boolean;

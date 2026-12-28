@@ -35,8 +35,47 @@ void main() {
     final executable = dir.uri.resolve('PictrelMesh/pictrelmesh.exe');
     File.fromUri(dir.uri.resolve('unins000.exe')).createSync();
     expect(isInstalledWindows(executable), isFalse);
-    File.fromUri(executable.resolve('unins000.exe')).createSync(recursive: true);
+    File.fromUri(executable.resolve('unins000.exe'))
+        .createSync(recursive: true);
+    expect(isInstalledWindows(executable), isFalse);
+    File.fromUri(executable.resolve('unins000.dat')).createSync();
     expect(isInstalledWindows(executable), isTrue);
+  });
+
+  test('更新只接受指定版本的正式安装包并验证内容', () async {
+    const name = 'PictrelMesh-1.0.0-Windows-x64-Setup.exe';
+    final asset = {
+      'name': name,
+      'id': 123,
+      'size': 3,
+      'digest':
+          'sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+    };
+    final release = {
+      'tag_name': 'v1.0.0',
+      'draft': false,
+      'prerelease': false,
+      'assets': [asset]
+    };
+    final info = installerInfo(release, '1.0.0');
+    expect(() => installerInfo(release, '2.0.0'), throwsFormatException);
+    expect(() => installerInfo({...release, 'prerelease': true}, '1.0.0'),
+        throwsFormatException);
+    asset['id'] = -1;
+    expect(() => installerInfo(release, '1.0.0'), throwsFormatException);
+    asset['id'] = 123;
+    asset['digest'] = 'invalid';
+    expect(() => installerInfo(release, '1.0.0'), throwsFormatException);
+    final dir = Directory.systemTemp.createTempSync('pictrelmesh-');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final file = File.fromUri(dir.uri.resolve(name));
+    for (final data in ['ab', 'abd', 'abcd']) {
+      await expectLater(saveInstaller(Stream.value(data.codeUnits), file, info),
+          throwsFormatException);
+      expect(file.existsSync(), isFalse);
+    }
+    await saveInstaller(Stream.value('abc'.codeUnits), file, info);
+    expect(file.readAsStringSync(), 'abc');
   });
 
   test('按 Windows HTTPS 代理设置访问发布页', () {

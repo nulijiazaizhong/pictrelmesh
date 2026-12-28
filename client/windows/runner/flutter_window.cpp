@@ -27,7 +27,7 @@ std::string UpdateProxy() {
   if (!WinHttpGetIEProxyConfigForCurrentUser(&config)) return {};
   std::string proxy;
   if (config.lpszProxy && (!config.lpszProxyBypass ||
-      !PathMatchSpecW(L"github.com", config.lpszProxyBypass))) {
+      !PathMatchSpecW(L"api.github.com", config.lpszProxyBypass))) {
     proxy = Utf8FromUtf16(config.lpszProxy);
   }
   GlobalFree(config.lpszProxy);
@@ -111,6 +111,8 @@ bool FlutterWindow::OnCreate() {
       if (const auto* mode = std::get_if<std::string>(call.arguments())) {
         SetThemeMode(*mode);
       }
+    } else if (call.method_name() == "closeForUpdate") {
+      PostMessage(hwnd, WM_CLOSE, 0, 0);
     } else if (call.method_name() == "openRelease") {
       const auto* url = std::get_if<std::string>(call.arguments());
       if (!url || url->rfind("https://github.com/nulijiazaizhong/pictrelmesh/releases/tag/v", 0) != 0) {

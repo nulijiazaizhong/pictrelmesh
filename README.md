@@ -12,22 +12,22 @@ PictrelMesh 是一款可自建服务的只读屏幕分享工具。Windows 客户
 
 ### Windows 10 / 11 x64
 
-[Windows 正式版 v0.10.9](https://github.com/nulijiazaizhong/pictrelmesh/releases/tag/v0.10.9) 提供两种下载，任选一种即可。
+[Windows 正式版 v0.10.10](https://github.com/nulijiazaizhong/pictrelmesh/releases/tag/v0.10.10) 提供两种下载，任选一种即可。
 
 | 下载 | 使用方式 |
 | --- | --- |
-| [EXE 安装包](https://github.com/nulijiazaizhong/pictrelmesh/releases/download/v0.10.9/PictrelMesh-0.10.9-Windows-x64-Setup.exe) | Inno Setup 安装向导，从开始菜单启动 |
-| [ZIP 便携版](https://github.com/nulijiazaizhong/pictrelmesh/releases/download/v0.10.9/PictrelMesh-0.10.9-Windows-x64.zip) | 完整解压到独立目录，运行 `pictrelmesh.exe` |
+| [EXE 安装包](https://github.com/nulijiazaizhong/pictrelmesh/releases/download/v0.10.10/PictrelMesh-0.10.10-Windows-x64-Setup.exe) | Inno Setup 安装向导，从开始菜单启动 |
+| [ZIP 便携版](https://github.com/nulijiazaizhong/pictrelmesh/releases/download/v0.10.10/PictrelMesh-0.10.10-Windows-x64.zip) | 完整解压到独立目录，运行 `pictrelmesh.exe` |
 
 EXE 为当前用户安装，默认目录为 `%LOCALAPPDATA%\PictrelMesh`。
 
-**从旧版升级**　自 `v0.10.9` 起，Windows 正式版使用 Inno Setup。如果之前安装了 `v0.10.8` 或更早正式版的 EXE 或 MSI，请先退出客户端，卸载旧版并保留个人配置，再运行新版安装包。便携版用户可将 ZIP 解压到新目录。
+**从旧版升级**　自 `v0.10.9` 起，Windows 正式版使用 Inno Setup。从 `v0.10.9` 升级时，退出客户端后运行新版安装包，沿用原目录即可。如果之前安装了 `v0.10.8` 或更早正式版的 EXE 或 MSI，请先退出客户端，卸载旧版并保留个人配置，再运行新版安装包。便携版用户可将 ZIP 解压到新目录。
 
-**自定义安装目录**　在安装目录选择页输入路径或点击「浏览」。选择 `E:\tooks` 后，安装向导会自动补全并创建 `E:\tooks\PictrelMesh`。如果选择的文件夹已经名为 `PictrelMesh`，安装程序会直接使用它。
+**自定义安装目录**　在安装目录选择页输入路径或点击「浏览」。选择 `E:\Apps` 后，安装向导会自动补全并创建 `E:\Apps\PictrelMesh`。如果文件夹已经名为 `PictrelMesh`，无需再加一层。从 `0.10.10` 起，首次安装请选择空目录或新目录，升级请使用原安装目录。要更换位置，请先卸载并保留个人配置。
 
 ### 更新、卸载与配置
 
-- **更新**　在「关于与源码」中点击「检查更新」，客户端会查询 [GitHub 最新正式版](https://github.com/nulijiazaizhong/pictrelmesh/releases/latest)。下载后退出客户端，再运行安装程序，或将便携版解压到新目录。
+- **更新**　从 `0.10.10` 起，Windows 安装版启动时会向 [GitHub](https://github.com/nulijiazaizhong/pictrelmesh/releases/latest) 检查新版本。结束分享或观看后，点击「查看更新 → 下载并退出安装」。客户端会核对 GitHub 发布的文件大小和 SHA-256，校验通过后退出并打开安装向导。也可在「关于与源码」中手动检查。便携版请下载 ZIP 并解压到新目录。
 - **卸载**　在 Windows「设置 → 应用」中找到 PictrelMesh，选择卸载。也可以直接打开开始菜单或安装目录中的「卸载 PictrelMesh」快捷方式。
 - **保留配置**　卸载默认保留个人配置。使用卸载程序的 `/DELETECONFIG=1` 参数才会删除下表中的三个配置文件。安装版和便携版共用这些配置。
 
@@ -283,7 +283,7 @@ pwsh -File client/windows/installer/Build.ps1
 在安装包所在目录运行，文件名请替换为实际名称。以下命令会安装到 `D:\Apps\PictrelMesh`。
 
 ```powershell
-.\PictrelMesh-0.10.9-Windows-x64-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="D:\Apps"
+.\PictrelMesh-0.10.10-Windows-x64-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="D:\Apps"
 ```
 
 静默卸载默认保留配置。需要同时删除当前用户的三项配置时，在卸载命令末尾追加 `/DELETECONFIG=1`。
@@ -298,7 +298,7 @@ pwsh -File client/windows/installer/Build.ps1
 
 **只做检测**　打开 [Windows release](https://github.com/nulijiazaizhong/pictrelmesh/actions/workflows/windows-release.yml)，点击 **Run workflow**，选择 `main`，**将 `tag` 留空**。工作流会检查版本、运行 Flutter 分析和测试、编译客户端、打包并验证安装与卸载，最后上传 `PictrelMesh-Windows-x64` 产物。
 
-**发布 Windows 正式版**　同步更新 `client/pubspec.yaml`、`client/core/Cargo.toml`、`Cargo.lock` 和 `client/lib/updates.dart` 中的客户端版本，更新 `NOTICE` 和本文下载链接。测试通过并推送到 `main` 后，推送对应的小写 `v` 标签，例如 `v0.10.9`。手动发布时 `tag` 必须是远程已存在、尚未发布的标签，大小写和版本号须完全一致。
+**发布 Windows 正式版**　同步更新 `client/pubspec.yaml`、`client/core/Cargo.toml`、`Cargo.lock` 和 `client/lib/updates.dart` 中的客户端版本，更新 `NOTICE` 和本文下载链接。测试通过并推送到 `main` 后，推送对应的小写 `v` 标签，例如 `v0.10.10`。手动发布时 `tag` 必须是远程已存在、尚未发布的标签，大小写和版本号须完全一致。
 
 **发布服务端**　网页资源随 Rust 二进制编译，修改网页后需重建镜像。更新 `server/Cargo.toml`、锁文件、`deploy/.env.example`、`NOTICE` 和下载链接。在已登录 Docker Hub、工作区干净且与 `origin/main` 一致的环境中，用 PowerShell 7.4+ 执行 `pwsh -File deploy/publish-server.ps1`。脚本构建并验证镜像，推送 `server-v<版本>` 标签，等 [服务端工作流](.github/workflows/server-release.yml) 发布源码和 `compose.yml` 后再推送 Docker Hub 的 `latest`。
 

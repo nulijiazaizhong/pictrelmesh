@@ -1,7 +1,7 @@
 name: pictrelmesh
 description: "PictrelMesh 屏幕分享"
 publish_to: 'none'
-version: 0.10.9
+version: 0.10.10
 
 environment:
   sdk: ^3.5.4
@@ -10,6 +10,7 @@ dependencies:
   flutter:
     sdk: flutter
   ffi: 2.1.3
+  crypto: 3.0.6
 
 dev_dependencies:
   flutter_test:

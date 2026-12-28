@@ -481,6 +481,26 @@ class _HomeState extends State<Home> {
       }
     }
     if (profiles.isEmpty) state = 'settings';
+    if (Platform.isWindows &&
+        isInstalledWindows(File(Platform.resolvedExecutable).uri)) {
+      unawaited(checkAtStartup());
+    }
+  }
+
+  String? availableVersion;
+
+  Future<void> checkAtStartup() async {
+    try {
+      final version = await checkForUpdate();
+      if (!mounted || version == null) return;
+      availableVersion = version;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('发现新版本 $version'),
+        action: SnackBarAction(label: '查看更新', onPressed: about),
+      ));
+    } on Exception catch (error) {
+      debugPrint('启动检查更新失败 $error');
+    }
   }
 
   void openPage(String page) => setState(() {
@@ -1029,7 +1049,9 @@ class _HomeState extends State<Home> {
               content: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const UpdateCheck(),
+                    UpdateCheck(
+                        initialVersion: availableVersion,
+                        activeSession: timer?.isActive ?? false),
                     const SizedBox(height: 16),
                     const Text(
                         '基于 RustDesk 与 RustDesk Server OSS 二次开发。\n本项目采用 GNU AGPL-3.0 许可。'),
@@ -1042,8 +1064,8 @@ class _HomeState extends State<Home> {
                     Wrap(spacing: 8, children: [
                       TextButton.icon(
                           onPressed: () async {
-                            final opened = await window
-                                .invokeMethod<bool>('openRelease', releaseUrl);
+                            final opened = await window.invokeMethod<bool>(
+                                'openRelease', releaseUrl);
                             if (opened != true && context.mounted) {
                               ScaffoldMessenger.of(context).showSnackBar(
                                   const SnackBar(
