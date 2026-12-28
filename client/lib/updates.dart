@@ -28,6 +28,14 @@ String? newerWindowsVersion(String? location, String current) {
   return null;
 }
 
+bool isInstalledWindows(Uri executable, bool Function(String) fileExists) {
+  return [
+    File.fromUri(executable.resolve('../.msi-installed')).path,
+    File.fromUri(executable.resolve('Uninstall.exe')).path,
+    File.fromUri(executable.resolve('../unins000.exe')).path,
+  ].any(fileExists);
+}
+
 String? httpsProxy(String settings) {
   for (final entry in settings.split(RegExp(r'[;\s]+'))) {
     final parts = entry.split('=');
@@ -110,9 +118,7 @@ class _UpdateCheckState extends State<UpdateCheck> {
     final colors = Theme.of(context).colorScheme;
     if (version != null) {
       final executable = File(Platform.resolvedExecutable).uri;
-      final installed =
-          File.fromUri(executable.resolve('../.msi-installed')).existsSync() ||
-              File.fromUri(executable.resolve('Uninstall.exe')).existsSync();
+      final installed = isInstalledWindows(executable, File.existsSync);
       final url = '$releasesUrl/tag/v$version';
       return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Semantics(
@@ -122,7 +128,7 @@ class _UpdateCheckState extends State<UpdateCheck> {
                     color: colors.primary, fontWeight: FontWeight.w600))),
         const SizedBox(height: 4),
         Text(installed
-            ? '下载 Setup.exe 或 MSI，退出客户端后运行安装程序。'
+            ? '下载 Inno Setup 安装包，退出客户端后运行安装程序。'
             : '下载便携版 ZIP，退出客户端后解压到新目录。'),
         TextButton.icon(
             onPressed: () => open(url),

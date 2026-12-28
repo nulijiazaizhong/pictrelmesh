@@ -4,7 +4,8 @@ $PSNativeCommandUseErrorActionPreference = $true
 $root = (Resolve-Path "$PSScriptRoot/../../..").Path
 $version = (Select-String -Path "$root/client/pubspec.yaml" -Pattern '^version: (\d+\.\d+\.\d+)$').Matches.Groups[1].Value
 $source = "$root/client/build/windows/x64/runner/Release"
-$base = "$root/dist/vpk/PictrelMesh-$version-Windows-x64"
+$output = "$root/dist/vpk"
+$base = "$output/PictrelMesh-$version-Windows-x64"
 $compiler = $null
 $command = Get-Command ISCC.exe -ErrorAction SilentlyContinue
 if ($command) {
@@ -33,10 +34,16 @@ $work = New-Item -ItemType Directory -Path "$root/client/build/pack-$([guid]::Ne
 try {
     $payload = New-Item -ItemType Directory -Path "$work/payload"
     Copy-Item "$source/*", "$root/NOTICE", "$root/licenses" -Destination $payload -Recurse
-    New-Item -ItemType Directory -Path "$root/dist/vpk" -Force | Out-Null
+    New-Item -ItemType Directory -Path $output -Force | Out-Null
+    Remove-Item "$output/*" -Recurse -Force -ErrorAction SilentlyContinue
     Compress-Archive -Path "$payload/*" -DestinationPath "$base.zip" -Force
-    & $compiler "/DMyAppVersion=$version" "/DPayloadDir=$($payload.FullName)" "/DOutputDir=$root/dist/vpk" "$PSScriptRoot/PictrelMesh.iss"
+    & $compiler "/DMyAppVersion=$version" "/DPayloadDir=$($payload.FullName)" "/DOutputDir=$output" "$PSScriptRoot/PictrelMesh.iss"
     if ($LASTEXITCODE) { throw "Inno Setup compilation failed with exit code $LASTEXITCODE" }
+    $artifacts = @(Get-ChildItem $output -File)
+    if ($artifacts.Count -ne 2 -or
+        !(Test-Path "$base.zip") -or !(Test-Path "$base-Setup.exe")) {
+        throw 'Packaging must produce exactly the versioned Setup.exe and ZIP artifacts'
+    }
 } finally {
     Remove-Item -LiteralPath $work.FullName -Recurse -Force
 }

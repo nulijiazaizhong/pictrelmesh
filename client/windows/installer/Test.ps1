@@ -57,8 +57,12 @@ try {
         New-Item -ItemType Directory -Path $config -Force | Out-Null
         foreach ($file in $settings + 'unrelated.txt') { Set-Content "$config/$file" $test.Name -NoNewline }
 
-        $parent = "$test\新目录 $deleteConfig\tools"
-        $dir = "$parent\PictrelMesh"
+        $parent = if ($deleteConfig) {
+            "$test\新目录 tools\PictrelMesh"
+        } else {
+            "$test\新目录 tools"
+        }
+        $dir = if ($parent -match '\\PictrelMesh$') { $parent } else { "$parent\PictrelMesh" }
         Invoke-Installer "$base-Setup.exe" "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$parent`""
 
         $app = Get-AppEntry

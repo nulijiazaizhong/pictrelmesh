@@ -18,9 +18,6 @@ Windows includes the NVENC API 12.1 header from nv-codec-headers n12.1.14.0
 (https://github.com/FFmpeg/nv-codec-headers/tree/n12.1.14.0, NVIDIA Corporation,
 see licenses/nvEncodeAPI.txt). The optional encoder is provided by the NVIDIA driver.
 
-Windows installers include Velopack 1.2.161 (https://github.com/velopack/velopack,
-see licenses/Velopack.txt).
-
 Corresponding source (ZIP or tar.gz) is available on GitHub Releases:
 https://github.com/nulijiazaizhong/pictrelmesh/releases/tag/v0.10.8
 https://github.com/nulijiazaizhong/pictrelmesh/releases/tag/server-v0.3.6
