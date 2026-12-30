@@ -1,53 +1,12 @@
-use crate::{session::Endpoint, video, App, INSTANCE};
-use anyhow::{Context, Result};
-use base64::{engine::general_purpose::STANDARD, Engine};
-use mesh_protocol::{message, token, Kind, Msg, Public, Wire};
-use sodiumoxide::crypto::{hash::sha256, kx};
-use std::{
-    ffi::{c_char, CStr},
-    time::Duration,
+use crate::{App, INSTANCE};
+use anyhow::Result;
+use mesh_protocol::{
+    nodes::{self, Candidate, Keys, Node},
+    token,
+    transport::Endpoint,
 };
-use tokio::{net::UdpSocket, task::JoinSet, time::timeout};
-
-pub const CAPABILITY: &[u8; 9] = b"\xffPMNODE01";
-pub const SUPPORTED: &[u8; 9] = b"\xffPMNODEOK";
-pub const OFFER: u8 = 254;
-pub const FAILED: u8 = 253;
-pub const OFFER_SIZE: usize = 1 + 24 + 32 + 9;
-const WAIT: Duration = Duration::from_secs(9);
-type Keys = (kx::SessionKey, kx::SessionKey);
-
-#[derive(Clone)]
-struct Node {
-    host: String,
-    port: u16,
-    pk: Public,
-    fingerprint: [u8; 32],
-}
-
-impl Node {
-    fn parse(address: &str, key: &str) -> Option<Self> {
-        let (host, port) = match address.rsplit_once(':') {
-            Some((h, p)) => (h, p.parse::<u16>().ok()?),
-            None => (address, 21116),
-        };
-        if host.is_empty() || !(1..65535).contains(&port) {
-            return None;
-        }
-        let host = host.to_ascii_lowercase();
-        let pk = Public::from_slice(&STANDARD.decode(key).ok()?)?;
-        let fingerprint = sha256::hash(format!("{host}:{port}/{key}").as_bytes()).0;
-        Some(Self {
-            host,
-            port,
-            pk,
-            fingerprint,
-        })
-    }
-    async fn connect(&self) -> Result<Endpoint> {
-        Endpoint::resolve(&self.host, self.port, self.pk).await
-    }
-}
+use std::ffi::{c_char, CStr};
+use tokio::{net::UdpSocket, task::JoinSet};
 
 #[derive(Default)]
 pub struct Nodes {
@@ -122,11 +81,6 @@ pub extern "C" fn mesh_switch_node(index: i32) -> i32 {
     1
 }
 
-pub struct Candidate {
-    pub wire: Wire,
-    pub keys: Keys,
-}
-
 pub enum Event {
     Registered(Endpoint, UdpSocket, Vec<u8>),
     Ready(Candidate),
@@ -152,29 +106,10 @@ impl Switch {
         };
         self.index = index;
         self.tag = token();
-        let mut offer = self.message(OFFER);
-        offer.extend(node.fingerprint);
+        let tag = self.tag.clone();
         self.tasks.spawn(async move {
-            timeout(WAIT, async {
-                let endpoint = node.connect().await?;
-                let (udp, mut reg) = endpoint.registration().await?;
-                for _ in 0..3 {
-                    endpoint.register(&udp, &mut reg).await?;
-                    if let Ok(Ok(ack)) =
-                        timeout(Duration::from_secs(1), endpoint.receive(&udp)).await
-                    {
-                        if ack.has_register_peer_response()
-                            && ack.challenge == reg.challenge
-                            && ack.share_id == reg.share_id
-                        {
-                            offer.extend(reg.share_id.as_bytes());
-                            return Ok(Event::Registered(endpoint, udp, offer));
-                        }
-                    }
-                }
-                anyhow::bail!("节点注册失败")
-            })
-            .await?
+            let (ep, udp, offer) = node.register(tag).await?;
+            Ok(Event::Registered(ep, udp, offer))
         });
     }
 
@@ -185,110 +120,70 @@ impl Switch {
     }
 
     pub fn accept(&mut self, app: &App, route: usize, offer: &[u8], auth: Keys) -> bool {
-        if offer.len() != OFFER_SIZE || !self.tasks.is_empty() {
+        if !self.tasks.is_empty() {
             return false;
         }
         let mut nodes = app.nodes.lock().unwrap();
         let Some((index, node)) = nodes
             .profiles
             .iter()
-            .find(|(_, n)| n.fingerprint == offer[25..57])
+            .find(|(_, n)| n.matches_offer(offer))
             .cloned()
         else {
             return false;
         };
-        let Some(id) = std::str::from_utf8(&offer[57..])
-            .ok()
-            .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
-        else {
-            return false;
-        };
-        let mut req = message(Kind::PunchHoleRequest(Default::default()));
-        req.mut_punch_hole_request().id = id.to_owned();
         self.index = index;
         self.route = route;
         self.tag = offer[1..25].to_vec();
         nodes.pending = Some(index);
-        let tag = self.tag.clone();
-        self.tasks.spawn(async move {
-            timeout(WAIT, async {
-                let ep = node.connect().await?;
-                pair(ep, req, tag, auth, true).await
-            })
-            .await?
-        });
+        let offer = offer.to_vec();
+        self.tasks
+            .spawn(async move { nodes::accept(node, offer, auth).await.map(Event::Ready) });
         true
     }
 
-    pub fn wait_for_peer(&mut self, ep: Endpoint, udp: UdpSocket, offer: &[u8], auth: Keys) {
-        let id = offer[57..].to_vec();
-        let tag = self.tag.clone();
+    pub fn wait_for_peer(&mut self, ep: Endpoint, udp: UdpSocket, offer: Vec<u8>, auth: Keys) {
         self.tasks.spawn(async move {
-            timeout(WAIT, async {
-                loop {
-                    let invite = ep.receive(&udp).await?;
-                    if invite.has_punch_hole()
-                        && invite.share_id.as_bytes() == id
-                        && invite.session.len() == 24
-                    {
-                        let mut req = message(Kind::PunchHoleSent(Default::default()));
-                        req.session = invite.session;
-                        return pair(ep, req, tag, auth, false).await;
-                    }
-                }
-            })
-            .await?
+            nodes::wait_for_peer(ep, udp, offer, auth)
+                .await
+                .map(Event::Ready)
         });
     }
-}
-
-async fn pair(
-    ep: Endpoint,
-    mut req: Msg,
-    mut tag: Vec<u8>,
-    auth: Keys,
-    host: bool,
-) -> Result<Event> {
-    let (pk, sk) = kx::gen_keypair();
-    req.media_key = pk.0.to_vec();
-    let reply = ep.negotiate(req).await?;
-    let other = kx::PublicKey::from_slice(&reply.media_key).context("无效的节点会话")?;
-    let (a, b) = if host { (pk, other) } else { (other, pk) };
-    // Bind the fresh media keys to the already approved peer, independent of the new server.
-    tag.extend(reply.session.iter());
-    tag.extend(a.0);
-    tag.extend(b.0);
-    let mut wire = ep.relay(&reply.session).await?;
-    video::verify(&mut wire, &auth, &tag, 2).await?;
-    let keys = if host {
-        kx::server_session_keys(&pk, &sk, &other)
-    } else {
-        kx::client_session_keys(&pk, &sk, &other)
-    }
-    .map_err(|_| anyhow::anyhow!("节点验证失败"))?;
-    video::verify(&mut wire, &keys, &reply.session, 1).await?;
-    Ok(Event::Ready(Candidate { wire, keys }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::session;
-    use tokio::time::sleep;
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use mesh_protocol::nodes::{FAILED, OFFER};
+    use sodiumoxide::crypto::kx;
+    use tokio::time::{sleep, timeout, Duration};
 
-    #[test]
-    fn matches_trusted_node_by_address_port_and_public_key() {
-        let key = STANDARD.encode([1u8; 32]);
-        let fingerprint = |host: &str, key: &str| Node::parse(host, key).unwrap().fingerprint;
-        let expected = fingerprint("east.example.com", &key);
-        assert_eq!(expected, fingerprint("EAST.example.com:21116", &key));
-        assert_ne!(expected, fingerprint("east.example.com:21117", &key));
-        assert_ne!(expected, fingerprint("west.example.com", &key));
-        assert_ne!(
-            expected,
-            fingerprint("east.example.com", &STANDARD.encode([2u8; 32]))
-        );
-        assert!(Node::parse("east.example.com:65535", &key).is_none());
+    #[tokio::test]
+    async fn rejects_untrusted_or_malformed_offers_before_starting_a_switch() {
+        sodiumoxide::init().unwrap();
+        let app = App::default();
+        let node = Node::parse("east.example.com", &STANDARD.encode([1; 32])).unwrap();
+        let mut offer = vec![OFFER];
+        offer.extend([0; 24]);
+        offer.extend([
+            44, 81, 246, 56, 153, 149, 15, 215, 194, 132, 198, 129, 34, 160, 132, 233, 63, 141, 60,
+            33, 211, 188, 198, 199, 128, 168, 11, 133, 56, 229, 41, 200,
+        ]);
+        offer.extend(b"123456789");
+        app.nodes.lock().unwrap().profiles.push((1, node));
+        let mut switch = Switch::default();
+        let auth = (kx::SessionKey([1; 32]), kx::SessionKey([2; 32]));
+        for (index, byte) in [(25, 0), (57, b'x'), (0, FAILED)] {
+            let mut invalid = offer.clone();
+            invalid[index] = byte;
+            assert!(!switch.accept(&app, 1, &invalid, auth.clone()));
+            assert!(!app.nodes.lock().unwrap().switching());
+            assert!(switch.tasks.is_empty());
+        }
+        assert!(switch.accept(&app, 1, &offer, auth));
+        assert_eq!(switch.index, 1);
     }
 
     #[tokio::test]

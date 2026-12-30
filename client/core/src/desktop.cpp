@@ -12,6 +12,7 @@ struct Desktop {
   ComPtr<ID3D11DeviceContext> context;
   ComPtr<IDXGIOutputDuplication> output;
   ComPtr<ID3D11Texture2D> staging[3];
+  uint64_t captureUs[3]{};
   unsigned head = 0, queued = 0;
   bool buffered = false, updated = false;
   std::vector<uint32_t> cache;
@@ -94,7 +95,7 @@ struct Desktop {
     return SUCCEEDED(output->ReleaseFrame()) && SUCCEEDED(hr);
   }
 
-  bool read(uint8_t* dest) {
+  bool read(uint8_t* dest, uint64_t& stamp) {
     const unsigned capacity = buffered ? 3 : 1;
     if (!staging[0]) {
       D3D11_TEXTURE2D_DESC texture{};
@@ -121,8 +122,10 @@ struct Desktop {
     const bool first = !valid;
     if (queued < capacity) {
       bool changed;
-      if (!copy(staging[(head + queued) % capacity].Get(), valid, changed)) return false;
+      const auto slot = (head + queued) % capacity;
+      if (!copy(staging[slot].Get(), valid, changed)) return false;
       if (changed) {
+        captureUs[slot] = stamp;
         ++queued;
         if (buffered) context->Flush();
       }
@@ -144,6 +147,7 @@ struct Desktop {
       }
       context->Unmap(staging[index].Get(), 0);
       head = (index + 1) % capacity;
+      stamp = captureUs[index];
       updated = true;
       queued -= count;
       break;
@@ -177,5 +181,9 @@ extern "C" Desktop* desktop_open(HMONITOR target, unsigned sw, unsigned sh, unsi
 }
 extern "C" void desktop_buffered(Desktop* d) { d->buffered = true; }
 extern "C" bool desktop_updated(Desktop* d) { return d->updated; }
-extern "C" bool desktop_read(Desktop* d, uint8_t* dest) { return d->read(dest); }
+extern "C" bool desktop_read(Desktop* d, uint8_t* dest, uint64_t* stamp) {
+  if (!d->read(dest, *stamp)) return false;
+  if (!d->updated) *stamp = UINT64_MAX;
+  return true;
+}
 extern "C" void desktop_close(Desktop* d) { delete d; }

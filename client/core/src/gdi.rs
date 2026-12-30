@@ -201,7 +201,7 @@ pub fn primary() -> Arc<Selection> {
 use std::ffi::c_void;
 extern "C" {
     fn desktop_open(target: HMONITOR, sw: u32, sh: u32, w: u32, h: u32) -> *mut c_void;
-    fn desktop_read(desktop: *mut c_void, dest: *mut u8) -> bool;
+    fn desktop_read(desktop: *mut c_void, dest: *mut u8, stamp: *mut u64) -> bool;
     fn desktop_buffered(desktop: *mut c_void);
     fn desktop_updated(desktop: *mut c_void) -> bool;
     fn desktop_close(desktop: *mut c_void);
@@ -294,13 +294,13 @@ impl NvEncoder {
         }
     }
 
-    pub fn submit(&mut self, screen: &mut Capturer, key: bool) -> Result<i32> {
+    pub fn submit(&mut self, screen: &mut Capturer, key: bool, stamp: &mut u64) -> Result<i32> {
         let (pixels, cursor, x, y) = if self.direct {
             ensure!(interactive(), "桌面已锁定，共享已停止");
             let (cursor, x, y) = screen.cursor();
             (std::ptr::null(), cursor, x, y)
         } else {
-            (screen.frame()?.as_ptr(), null_mut(), 0, 0)
+            (screen.frame(stamp)?.as_ptr(), null_mut(), 0, 0)
         };
         Ok(unsafe { nvenc_submit(self.handle, screen.desktop, pixels, cursor, x, y, key) })
     }
@@ -327,6 +327,7 @@ impl NvEncoder {
             }
             let valid = !bytes.is_null() && (5..16 * 1024 * 1024 - 32).contains(&size);
             if valid {
+                out.reserve(size as usize + 8);
                 out.extend_from_slice(std::slice::from_raw_parts(bytes, size as usize));
             }
             if !nvenc_unlock(self.handle) || !valid {
@@ -435,17 +436,17 @@ impl Capturer {
         }
     }
 
-    pub fn frame(&mut self) -> Result<&[u8]> {
-        self.media_frame(true)?
+    pub fn frame(&mut self, stamp: &mut u64) -> Result<&[u8]> {
+        self.media_frame(true, stamp)?
             .ok_or_else(|| anyhow::anyhow!("屏幕采集失败"))
     }
 
-    pub fn media_frame(&mut self, key: bool) -> Result<Option<&[u8]>> {
+    pub fn media_frame(&mut self, key: bool, stamp: &mut u64) -> Result<Option<&[u8]>> {
         unsafe {
             let (w, h) = (self.size.0 as i32, self.size.1 as i32);
             let area = self.source.bounds;
             ensure!(interactive(), "桌面已锁定，共享已停止");
-            if !self.desktop.is_null() && !desktop_read(self.desktop, self.pixels) {
+            if !self.desktop.is_null() && !desktop_read(self.desktop, self.pixels, stamp) {
                 desktop_close(self.desktop);
                 self.desktop = null_mut();
             }

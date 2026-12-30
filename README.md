@@ -58,11 +58,43 @@ EXE 为当前用户安装，默认目录为 `%LOCALAPPDATA%\PictrelMesh`。
 
 | 观看方式 | 操作 |
 | --- | --- |
-| 房间链接 | 打开 `https://watch.example.com/room/123456789` 这类链接，网页自动识别房间号并请求观看 |
+| 浏览器打开房间链接 | 打开 `https://watch.example.com/room/123456789` 这类链接，网页自动识别房间号并请求观看 |
 | 浏览器输入 ID | 打开分享者所在节点的网页，输入 9 位 ID，点击「请求观看」 |
 | Windows 输入 ID | 选择与分享者相同的节点，在观看页输入 ID，点击「请求观看」 |
+| [Android 原生观看端](#android-原生观看端) | 保存服务器后，输入 ID 或粘贴房间链接，核对站点并请求观看 |
 
-Windows 支持滚轮缩放、拖动平移、`F11` 全屏和 `Esc` 退出全屏。手机可点击「横屏全屏」，浏览器无法锁定方向时可手动旋转屏幕。点击「退出观看」会释放当前名额。
+Windows 支持滚轮缩放、拖动平移、`F11` 全屏和 `Esc` 退出全屏。手机浏览器可点击「横屏全屏」，浏览器无法锁定方向时可手动旋转屏幕。点击「退出观看」会释放当前名额。
+
+### Android 原生观看端
+
+Android `0.7.0` 开发版可[从源码构建](#在-windows-构建-android-观看端)，适用于 Android 12（API 31）及以上。免登录，只能观看。每次加入默认请求 1080p、60 FPS，实际画质和帧率受分享端上限、设备和网络影响。
+
+新配置默认优先 P2P。升级后保留 0.3 的连接设置，0.2 及更早版本的配置沿用网页中转，可在「服务器」中编辑并打开「优先 P2P 直连」开关。Android 17 及以上在首次请求 P2P 观看时会申请本地网络权限。拒绝后仍可使用可达的公网节点。网页中转模式使用仅限局域网访问的 HTTPS 站点时，请先在系统应用权限设置中允许 PictrelMesh 访问附近设备。
+
+- **优先 P2P** 使用节点地址和公钥申请观看。Windows 分享者批准后，两端并行尝试 IPv4 TCP 直连和节点中转。同一出口优先尝试局域网地址，跨网尝试 TCP 打洞。直连成功时备用线路只传心跳。若直连断开或连续约 3 秒没有收到数据，已建立的备用中转将接管，客户端重新请求关键帧。网页分享和强制中转节点使用中转。
+- **网页中转** 适用于只开放 HTTPS 的站点，沿用 0.2 的 WSS 通道。原生节点认证失败时，请核对节点地址和公钥。切换至网页中转需要手动修改配置并重新申请。
+
+1. 在「服务器」中点击「添加服务器」，填写名称、服务器地址（域名或 IPv4，默认端口 `21116`）和节点公钥（32 字节的 Base64 文本）。「网页地址」留空时使用服务器主机名和 HTTPS 端口 `443`。若站点域名或端口不同，填写完整站点地址，例如 `https://watch.example.com:8443`。点击「保存」。
+2. 在「观看」中输入 9 位分享 ID，或粘贴完整的 HTTPS 房间链接。也可从其他应用将链接以纯文本分享给 PictrelMesh。使用 ID 时请选择与分享者相同的节点。使用链接时请核对房间号、站点和端口，当前节点不匹配或有多个匹配项时需手动选择，缺少匹配项时先添加服务器。
+3. 点击「请求观看」，等待分享者批准后才会显示画面。等待时可点「取消请求」。观看结束点「退出观看」释放名额。
+
+**观看中换线路与节点**　使用原生连接时，默认自动优先直连，可在「线路」选择当前可用的直连或中转。竖屏时直接在画面下方操作，横屏时打开「线路与节点」或「设置」。Windows 分享端支持换节点时，还可以选择另一台双方都保存的服务器。两端的域名或 IPv4、端口、公钥须一致，名称可以不同。Android 端目标配置需开启「优先 P2P 直连」。目标服务器需放行基础端口的 UDP、TCP 和下一个 TCP 端口。
+
+切换沿用本次审批。建立新连接时原画面继续播放，试播时会短暂等待关键帧。确认解码成功后使用新节点中转，失败时退回仍可用的原线路。建议分享端使用包含本次修正的 Windows 构建，避免旧版在候选请求晚于回退请求时结束观看。原直连可用时可再选直连。观看中的选择只影响本次会话，退出后仍使用首页所选的服务器。网页中转模式使用固定线路。
+
+观看时可在「画质」和「目标帧率」切换档位，分享者授权多块屏幕时还可选择单屏或全部屏幕。切换后会重新请求关键帧。暂停期间遮挡画面并暂时停用切换。
+
+点击「全屏」进入沉浸式横屏，轻触画面可收起或显示工具栏。按系统返回键先退出全屏。双指缩放至多 6 倍，放大后可拖动平移，点击「重置缩放」恢复适应窗口。横屏时可拖动统计窗标题栏，点击箭头收起或展开。
+
+观看端自动尝试设备支持的 H.264 低延迟硬解模式。若初始化失败，会先重试普通硬解，再尝试系统软解。画面积压时，客户端会为在途帧预留缓冲空间，并在收到自带参数集的关键帧后从该帧继续播放。
+
+播放器优先将视频交给独立的 SurfaceView 图层，按目标帧率、分享端上限与屏幕能力向系统建议刷新率。播放器按帧间隔为解码输出指定呈现时间，最多提前 20 ms 提交，帧率变化或画面停顿后重新计算。首次出帧后 1.5 秒仍收不到对应的渲染回调，本次观看会自动切换到 TextureView 兼容模式。
+
+「解码 / 渲染 FPS」分别统计每秒解码输出和 MediaCodec 报告的不同渲染帧。系统可能延迟或合并回调，首次收到有效回调前显示「—」，此后按每个采样窗口的回调数计算。屏幕实际呈现频率还受系统合成和屏幕刷新率影响。「码率」统计压缩视频数据。「解码」显示使用的硬解或软解，以及从提交到取出解码结果的平均耗时，包含排队时间。「RTT」为当前线路到分享端的往返时间。客户端按最近 8 次有效 RTT 的中位数和抖动调整在途请求数，分享端帧率上限同时生效。网络恢复后，已发出的请求可能集中返回，播放器会短暂保留这些帧，优先排空积压。切换线路后重新测量。
+
+Android 0.7 在竖屏统计区和横屏展开的浮窗中显示「端到端」。配套 Windows 分享端从采集提交前开始计时，手机按帧时间戳匹配 MediaCodec 渲染回调，显示最近一个统计窗口的平均估算值，包含采集、编码、传输、解码和渲染等待。两端按当前线路近期往返时间较短的探测估算时钟差，上下行延迟不对称会影响精度。系统合成与面板实际发光还可能有额外延迟。旧版分享端、未完成校时或没有可匹配的回调时显示「—」。需要同时更新 Windows 分享端才能使用跨端测时，服务器沿用现有版本。
+
+请通过可信渠道核对节点公钥和网页地址。优先 P2P 模式使用保存的节点公钥验证配对响应，网页中转模式使用 HTTPS 证书验证站点。两种模式都使用临时媒体密钥加密观看会话。
 
 ## 管理分享
 
@@ -85,11 +117,11 @@ Windows 默认分享主屏。选择「全部屏幕」后，画面按系统桌面
 
 网页多屏按添加顺序编号，第一项为主屏。生成 ID 后，任意来源停止共享都会结束整次分享。更改分享范围需要重新授权。
 
-分享者授权多块屏幕时，每位观看者都可以在「全部屏幕」与已授权的单屏之间切换。选择单屏后，分享端按该屏幕单独编码。只授权一块屏幕时，观看端自动跟随分享者。
+分享者授权多块屏幕时，Windows、Android 和网页观看者可以在「全部屏幕」与已授权的单屏之间切换。选择单屏后，分享端按该屏幕单独编码。只授权一块屏幕时，观看端自动跟随分享者。
 
 ## 画质与性能
 
-普通模式下，分享者设置画质和帧率上限，默认是 4K、144 FPS。每位观看者独立选择目标，默认是 1080p、60 FPS。实际编码取双方设置中较低的值，画面保持原始比例，小尺寸画面不会被放大。
+普通模式下，分享者设置画质和帧率上限，默认是 4K、144 FPS。Windows、Android 和网页观看者独立选择目标，默认是 1080p、60 FPS。实际编码取双方设置中较低的值，画面保持原始比例，小尺寸画面不会被放大。
 
 | 画质 | 分辨率上限 | 每路 30 FPS 目标码率 |
 | --- | --- | --- |
@@ -99,7 +131,7 @@ Windows 默认分享主屏。选择「全部屏幕」后，画面按系统桌面
 | 1440p | 2560 × 1440 | 9 Mbps |
 | 4K | 3840 × 2160 | 18 Mbps |
 
-目标帧率可选 15、24、30、60、90、120 或 144 FPS。观看端可在悬浮窗调整画质、帧率和线路。实际流畅度还取决于源画面的更新频率、显示器刷新率、两端编解码能力和网络带宽。
+目标帧率可选 15、24、30、60、90、120 或 144 FPS。Windows 观看端可在悬浮窗调整画质、帧率和线路。Android 原生观看端也可在观看设置中选择线路。实际流畅度还取决于源画面的更新频率、显示器刷新率、两端编解码能力和网络带宽。
 
 - **观看与发送**　分享页的「观看」显示对方回报的分辨率和帧率。尚未收到回报或超过 4 秒未更新时，改为显示本端「发送」的数据。
 - **延迟与解码**　延迟是当前线路的往返时间，含应用排队时间。解码耗时包括接收端将最近一帧转换为可显示像素的时间。
@@ -185,7 +217,9 @@ location = /ws {
 }
 ```
 
-保留浏览器的 `Host`、`Origin` 和 WebSocket 升级头。经过代理后，请求来源可能显示为代理地址，分享者应通过可信渠道核对观看者。
+保留客户端的 `Host`（含非默认端口）、`Origin` 和 WebSocket 升级头。服务端要求 HTTPS 请求的 `Origin` 等于 `https://` 加 `Host`。经过代理后，请求来源可能显示为代理地址，分享者应通过可信渠道核对观看者。
+
+Android 原生模式需要能访问节点 TCP 端口（默认 `21116`）及中转端口（默认 `21117`）。网页中转模式通过 HTTPS 站点对应的 WSS 地址连接，例如 `https://watch.example.com:8443` 对应 `wss://watch.example.com:8443/ws`。请部署主机名匹配、证书链完整且由应用内置 `webpki-roots` 信任的公共 CA 签发的证书。自签名证书和仅在手机上安装的私有 CA 均无法通过验证。
 
 Windows 节点设置中的「网页地址（选填）」填写公开站点地址，例如 `https://watch.example.com:8443`。客户端自动追加 `/room/房间号`。留空时使用服务器主机名对应的 HTTPS 地址。若用 IP 连接节点，请明确填写提供 HTTPS 服务的域名。
 
@@ -241,9 +275,59 @@ Windows 首页底部可切换已保存的服务器，右上角齿轮可添加、
 | --- | --- |
 | [client/lib](client/lib) · [client/windows](client/windows) | Flutter 界面、Windows 窗口与安装程序 |
 | [client/core](client/core) | Rust 屏幕采集、视频编解码、授权与会话管理 |
+| [client/Android](client/Android) | Kotlin / Compose 观看端、MediaCodec 解码与 Rust 直连及中转会话 |
 | [server/src](server/src) · [server/web](server/web) | 注册、协商、中转、分享鉴权与内置网页 |
 | [protocol](protocol) | 共用消息定义与编解码 |
 | [deploy](deploy) | Dockerfile、Compose 和服务端发布脚本 |
+
+### 在 Windows 构建 Android 观看端
+
+1. 安装 Rust 1.89.0 MSVC x64、Visual Studio 2022 的「使用 C++ 的桌面开发」工作负载和 Windows SDK。安装 PowerShell 7（`pwsh`），确保 Gradle 能从 `PATH` 找到 `pwsh`、`cargo` 和 `cargo-ndk`。
+2. 用 Android Studio 的 SDK Manager 安装 Android SDK Platform 37、Build-Tools、Platform-Tools 和 NDK (Side by side) `29.0.14206865`。将 `JAVA_HOME` 指向 JDK 25（工程指定的 Gradle 守护进程版本），`ANDROID_HOME` 指向 SDK，或用 `client/Android/local.properties` 的 `sdk.dir` 指定 SDK。将 SDK 的 `platform-tools` 加入 `PATH`。
+3. 在仓库根目录用 PowerShell 7 安装两个 Rust 目标和 `cargo-ndk`，然后进入 Android 工程。安装 APK 前连接已授权 USB 调试的 ARM64 手机或启动 x86_64 模拟器。
+
+```powershell
+rustup target add aarch64-linux-android x86_64-linux-android
+cargo install cargo-ndk --version 4.1.2 --locked
+Set-Location client/Android
+.\gradlew.bat :app:assembleDebug
+adb install -r .\app\build\outputs\apk\debug\app-debug.apk
+```
+
+工程使用 Gradle Wrapper 9.6.0、Android Gradle Plugin 9.5.3，编译和目标 SDK 均为 37。Gradle 调用 [build-android.ps1](client/Android/native/build-android.ps1)，按架构用 NDK 编译 `libsodium-sys` 随附的 libsodium，再通过 `cargo ndk --platform 31` 构建 `android-native`，将 `libandroid_native.so` 打入 APK。`debug` 包含 ARM64 和 x86_64，`release` 仅含 ARM64。应用 ID 为 `io.github.nulijiazaizhong.pictrelmesh`，版本码为 `7`。
+
+#### 可选的 Android App Links
+
+默认构建支持粘贴链接和系统文本分享。要让系统将某个站点的 HTTPS `/room/` 链接交给应用，请在 `client/Android` 运行以下命令。将 `watch.example.com` 换成自己管理的域名，`roomHost` 只填域名。
+
+```powershell
+.\gradlew.bat -ProomHost=watch.example.com :app:assembleDebug :app:signingReport
+```
+
+在 `https://watch.example.com/.well-known/assetlinks.json` 直接提供以下 JSON，使用 `application/json`，避免重定向。把占位符换成实际安装包签名证书的 SHA-256 指纹。调试时可从 `signingReport` 的 `debug` 项取得指纹，建议使用专用测试域名。
+
+```json
+[{
+  "relation": ["delegate_permission/common.handle_all_urls"],
+  "target": {
+    "namespace": "android_app",
+    "package_name": "io.github.nulijiazaizhong.pictrelmesh",
+    "sha256_cert_fingerprints": ["<SHA-256 指纹>"]
+  }
+}]
+```
+
+重新安装带域名的 APK 后，执行 `adb shell pm verify-app-links --re-verify io.github.nulijiazaizhong.pictrelmesh`。稍等后用 `adb shell pm get-app-links io.github.nulijiazaizhong.pictrelmesh` 检查该域名是否为 `verified`，再从其他应用打开房间链接。打开后仍需核对站点并点击「请求观看」。
+
+#### Android 联调
+
+在 `client/Android` 中可运行 `.\gradlew.bat test lintDebug assembleDebug assembleRelease connectedCheck`，其中 `connectedCheck` 需要已连接的设备。手动联调建议按下面的顺序进行。
+
+- 在优先 P2P 模式下用同一局域网的 Windows 分享端测试，核对两端线路。仅断开直连，确认同一次批准后切换到中转、重新出画。再以 `ALWAYS_USE_RELAY=Y` 启动测试节点，核对从开始就走中转。另测错误节点公钥、取消和后台恢复。
+- 准备两个 0.3.6 节点，在 Windows 和 Android 保存同一组地址和公钥。批准一次后，从直连切到第二个节点，再选直连并切回中转。核对两端节点显示、画面恢复、暂停和退出。另测目标仅一端保存以及目标网络不可达。
+- 在网页中转模式下[配置 HTTPS 和 WebSocket 代理](#配置网页与房间链接)，检查错误证书能否被拒绝，以及未关联域名的链接能否通过粘贴使用。
+- 分别用 Windows 和浏览器创建单人房间，关闭自动同意。在 ARM64 手机上分别用 ID 和链接申请，检查批准前无画面、批准后显示动态内容。记录首帧时间、实际尺寸和解码器。
+- 用 1080p 动态内容持续观看 10 分钟，检查旋转、切到后台再返回、暂停遮挡和恢复。退出后立即用另一台设备申请，确认名额释放。另测断网、分享结束、拒绝、满员、超时、无效 ID 和软件解码回退。
 
 ### 构建 Windows 客户端
 

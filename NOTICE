@@ -18,7 +18,18 @@ Windows includes the NVENC API 12.1 header from nv-codec-headers n12.1.14.0
 (https://github.com/FFmpeg/nv-codec-headers/tree/n12.1.14.0, NVIDIA Corporation,
 see licenses/nvEncodeAPI.txt). The optional encoder is provided by the NVIDIA driver.
 
-Corresponding source (ZIP or tar.gz) is available on GitHub Releases:
+Android viewer 0.4.0 (development, 2026-12-30) — GNU AGPL v3. See LICENSE.
+The Android application in client/Android uses Kotlin, kotlinx.coroutines and
+AndroidX (Activity, Core, Lifecycle, Compose UI, Material 3 and Graphics Path)
+under Apache License 2.0. See client/Android/gradle/libs.versions.toml.
+
+The android-native library (libandroid_native.so) uses the shared media
+protocol, jni, Tokio, tokio-tungstenite, rustls, ring, rustls-webpki and
+webpki-roots. It links libsodium from libsodium-sys through sodiumoxide.
+See Cargo.lock for pinned versions, licenses/Android.txt for third-party
+licenses and notices, and licenses/libsodium.txt for the libsodium ISC license.
+
+Corresponding Windows and server source (ZIP or tar.gz) is available on GitHub Releases:
 https://github.com/nulijiazaizhong/pictrelmesh/releases/tag/v0.10.10
 https://github.com/nulijiazaizhong/pictrelmesh/releases/tag/server-v0.3.6
 See licenses/ and the Flutter license page for third-party notices.

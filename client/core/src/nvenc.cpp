@@ -288,6 +288,7 @@ struct NvEncoder {
     auto& avc = config.encodeCodecConfig.h264Config;
     avc.idrPeriod = config.gopLength;
     avc.repeatSPSPPS = 1;
+    avc.h264VUIParameters.bitstreamRestrictionFlag = 1;
     avc.entropyCodingMode = NV_ENC_H264_ENTROPY_CODING_MODE_CAVLC;
     init.encodeConfig = &config;
     if (api.nvEncInitializeEncoder(session, &init) != NV_ENC_SUCCESS) return false;

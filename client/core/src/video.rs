@@ -1,22 +1,28 @@
 use crate::{
     gdi::{Capturer, NvEncoder, Selection},
-    nodes::{self, Event, Switch},
+    nodes::{Event, Switch},
     App,
 };
 use anyhow::{anyhow, ensure, Context, Result};
 use futures_util::{SinkExt, StreamExt};
-use mesh_protocol::Wire;
+use mesh_protocol::{
+    media::{self, MediaCipher},
+    nodes::{self, COMMIT, PROBE},
+    Wire,
+};
 use openh264::{
     decoder::Decoder,
     encoder::{BitRate, Complexity, Encoder, EncoderConfig, FrameRate, RateControlMode, UsageType},
     formats::{BgraSliceU8, YUVBuffer, YUVSource},
     OpenH264API,
 };
-use sodiumoxide::crypto::{
-    kx::SessionKey,
-    secretbox::{self, Key, Nonce},
+use sodiumoxide::crypto::{kx::SessionKey, secretbox};
+use std::{
+    collections::VecDeque,
+    future::pending,
+    sync::{Arc, OnceLock},
+    time::Instant,
 };
-use std::{collections::VecDeque, future::pending, sync::Arc, time::Instant};
 use tokio::{
     sync::mpsc,
     time::{timeout, Duration},
@@ -160,52 +166,20 @@ impl Preferences {
     }
 }
 
-pub async fn verify(
-    w: &mut Wire,
-    keys: &(SessionKey, SessionKey),
-    session: &[u8],
-    route: u8,
-) -> Result<()> {
-    let (rx, tx) = keys;
-    let nonce = secretbox::gen_nonce();
-    let mut packet = nonce.0.to_vec();
-    let mut proof = session.to_vec();
-    proof.extend([3, route]);
-    packet.extend(secretbox::seal(&proof, &nonce, &Key(tx.0)));
-    w.send(packet.into()).await?;
-    let peer = w.next().await.context("对方已退出")??;
-    ensure!(
-        peer.len() == 24 + proof.len() + secretbox::MACBYTES,
-        "请将分享端和观看端都升级至 0.3.0"
-    );
-    let n = Nonce::from_slice(&peer[..24]).context("无效会话")?;
-    ensure!(
-        secretbox::open(&peer[24..], &n, &Key(rx.0)).as_ref() == Ok(&proof),
-        "会话验证失败，请确认两端都是 0.3.0"
-    );
-    Ok(())
-}
-
-// The two paths share directional session keys, so each has a distinct nonce space.
-fn next_nonce(route: usize, counter: &mut u64) -> Nonce {
-    *counter += 1;
-    let mut bytes = [0; secretbox::NONCEBYTES];
-    bytes[..8].copy_from_slice(&counter.to_le_bytes());
-    bytes[8] = route as u8;
-    Nonce(bytes)
+fn clock_us() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_micros() as u64
 }
 
 struct Link {
     wire: Wire,
-    sent: u64,
-    received: u64,
+    cipher: MediaCipher,
     last: Instant,
-    rx: Key,
-    tx: Key,
+    timed_frames: bool,
 }
 
 impl Link {
-    fn new(mut wire: Wire, keys: &(SessionKey, SessionKey), host: bool) -> Self {
+    fn new(mut wire: Wire, keys: &(SessionKey, SessionKey), host: bool, route: u8) -> Self {
         wire.codec_mut().set_max_packet_length(if host {
             nodes::OFFER_SIZE + secretbox::MACBYTES
         } else {
@@ -214,18 +188,14 @@ impl Link {
         let (rx, tx) = keys;
         Self {
             wire,
-            sent: 0,
-            received: 0,
+            cipher: MediaCipher::new(rx, tx, route),
             last: Instant::now(),
-            rx: Key(rx.0),
-            tx: Key(tx.0),
+            timed_frames: false,
         }
     }
 }
 
 const CANDIDATE: usize = 2;
-const PROBE: &[u8; 9] = b"\xffPMVERIFY";
-const COMMIT: &[u8; 9] = b"\xffPMCOMMIT";
 
 pub struct Links {
     paths: [Option<Link>; 3],
@@ -236,7 +206,9 @@ pub struct Links {
 
 impl Links {
     pub fn new(paths: [Option<Wire>; 2], keys: (SessionKey, SessionKey), host: bool) -> Self {
-        let [direct, relay] = paths.map(|p| p.map(|wire| Link::new(wire, &keys, host)));
+        let [direct, relay] = paths;
+        let direct = direct.map(|wire| Link::new(wire, &keys, host, 0));
+        let relay = relay.map(|wire| Link::new(wire, &keys, host, 1));
         Self {
             paths: [direct, relay, None],
             auth: keys,
@@ -245,7 +217,7 @@ impl Links {
         }
     }
     fn stage(&mut self, c: nodes::Candidate, host: bool) {
-        self.paths[CANDIDATE] = Some(Link::new(c.wire, &c.keys, host));
+        self.paths[CANDIDATE] = Some(Link::new(c.wire, &c.keys, host, 1));
     }
     fn try_relay(&mut self) {
         self.retiring = self.paths[1].take();
@@ -271,7 +243,10 @@ impl Links {
         let Some(link) = &mut self.paths[i] else {
             return false;
         };
-        let encrypted = secretbox::seal(data, &next_nonce(i.min(1), &mut link.sent), &link.tx);
+        let Ok(encrypted) = link.cipher.seal(data) else {
+            self.paths[i] = None;
+            return false;
+        };
         if matches!(
             timeout(Duration::from_secs(2), link.wire.send(encrypted.into())).await,
             Ok(Ok(()))
@@ -281,7 +256,33 @@ impl Links {
         self.paths[i] = None;
         false
     }
-    async fn read(link: &mut Option<Link>, i: usize) -> Result<Option<Vec<u8>>> {
+    async fn pong(&mut self, i: usize, mut ping: Vec<u8>) {
+        let Some(link) = &mut self.paths[i] else {
+            return;
+        };
+        if ping.len() == 9 && ping.starts_with(media::CLOCK_PREFIX) && ping[8] & 0x80 != 0 {
+            link.timed_frames = true;
+            ping.extend_from_slice(&clock_us().to_le_bytes());
+        }
+        self.send(i, &ping).await;
+    }
+    async fn send_frame(&mut self, mut frame: EncodedFrame, current: bool) -> bool {
+        let i = frame.job.route;
+        if !current {
+            // Retire the outstanding request without sending pixels from the previous screen.
+            frame.data.truncate(9);
+        } else if frame.data.len() > 9
+            && frame.captured_us != u64::MAX
+            && self.paths[i].as_ref().is_some_and(|link| link.timed_frames)
+        {
+            frame.data[0] |= media::TIMED_FRAME;
+            frame
+                .data
+                .extend_from_slice(&frame.captured_us.to_le_bytes());
+        }
+        self.send(i, &frame.data).await
+    }
+    async fn read(link: &mut Option<Link>) -> Result<Option<Vec<u8>>> {
         let Some(link) = link else {
             return pending().await;
         };
@@ -289,9 +290,7 @@ impl Links {
         let Ok(Some(Ok(packet))) = timeout(limit, link.wire.next()).await else {
             return Ok(None);
         };
-        let plain = secretbox::open(&packet, &next_nonce(i.min(1), &mut link.received), &link.rx)
-            .map_err(|_| anyhow!("会话数据验证失败"))?;
-        ensure!(plain.len() >= 9, "会话数据不完整");
+        let plain = link.cipher.open(&packet)?;
         link.last = Instant::now();
         Ok(Some(plain))
     }
@@ -309,9 +308,9 @@ impl Links {
             }
             let [direct, relay, candidate] = &mut self.paths;
             let (i, packet) = tokio::select! {
-                m=Self::read(direct,0)=>(0,m?),
-                m=Self::read(relay,1)=>(1,m?),
-                m=Self::read(candidate,CANDIDATE)=>(CANDIDATE,m.unwrap_or_default()),
+                m=Self::read(direct)=>(0,m?),
+                m=Self::read(relay)=>(1,m?),
+                m=Self::read(candidate)=>(CANDIDATE,m.unwrap_or_default()),
             };
             if let Some(data) = packet {
                 return Ok(Some((i, data)));
@@ -387,7 +386,7 @@ impl Capture {
     fn submit(&mut self, preset: Preset, key: bool, frame: &mut EncodedFrame) -> Result<bool> {
         if let Codec::Nvidia(hw) = &mut self.codec {
             frame.encoder = hw.name();
-            match hw.submit(&mut self.screen, key)? {
+            match hw.submit(&mut self.screen, key, &mut frame.captured_us)? {
                 1 => return Ok(true),
                 0 => return Ok(false),
                 _ => self.codec = Codec::software(preset, &self.screen)?,
@@ -396,7 +395,7 @@ impl Capture {
         if let Codec::Media(hw) = &mut self.codec {
             frame.encoder = if hw.kind == 1 { "igpu" } else { "dgpu" };
             let start = Instant::now();
-            let Some(pixels) = self.screen.media_frame(key)? else {
+            let Some(pixels) = self.screen.media_frame(key, &mut frame.captured_us)? else {
                 return Ok(false);
             };
             frame.stages[0] = start.elapsed().as_secs_f32() * 1000.0;
@@ -419,7 +418,9 @@ impl Capture {
             encoder.force_intra_frame();
         }
         let size = self.screen.size;
-        image.read_bgra8(BgraSliceU8::new(self.screen.frame()?, size));
+        frame.captured_us = clock_us();
+        let pixels = self.screen.frame(&mut frame.captured_us)?;
+        image.read_bgra8(BgraSliceU8::new(pixels, size));
         encoder.encode(&*image)?.write_vec(&mut frame.data);
         Ok(false)
     }
@@ -464,9 +465,7 @@ struct View {
 
 impl Request {
     fn header(self) -> Vec<u8> {
-        let mut data = vec![self.preset.0];
-        data.extend(self.epoch.to_le_bytes());
-        data
+        media::header(self.preset.0, self.epoch).to_vec()
     }
 }
 
@@ -483,6 +482,7 @@ fn black_frame(job: Request) -> Result<Vec<u8>> {
 
 struct EncodedFrame {
     job: Request,
+    captured_us: u64,
     data: Vec<u8>,
     encoder: &'static str,
     size: (usize, usize),
@@ -496,6 +496,7 @@ impl EncodedFrame {
             job,
             size,
             data: job.header(),
+            captured_us: clock_us(),
             encoder: "-",
             stages: [0.0; 3],
             submitted: false,
@@ -597,12 +598,13 @@ pub async fn capture(mut links: Links, app: &App, id: u32) -> Result<()> {
                 }
             }
             frame=frames.recv()=>{
-                let EncodedFrame{job,data,encoder,size,stages,..}=frame.context("视频编码线程已停止")??;
+                let frame=frame.context("视频编码线程已停止")??;
                 let source=busy.pop_front().context("缺少采集屏幕")?;
-                if active==Some(job) {
+                if active==Some(frame.job) {
                     let current=app.display.lock().unwrap().as_ref().is_some_and(|s|Arc::ptr_eq(s,&source));
-                    // Retire the outstanding request without sending pixels from the previous screen.
-                    if links.send(job.route,if current {&data} else {&data[..9]}).await && current && data.len()>9 {
+                    let EncodedFrame{encoder,size,stages,..}=frame;
+                    let has_pixels=current && frame.data.len()>9;
+                    if links.send_frame(frame,current).await && has_pixels {
                         app.room.lock().unwrap().sent(id,encoder,size,stages);
                     }
                 }
@@ -615,8 +617,13 @@ pub async fn capture(mut links: Links, app: &App, id: u32) -> Result<()> {
                         if !links.send(i,PROBE).await {app.nodes.lock().unwrap().fail("");}
                         continue;
                     }
-                    if request[0]==PING {links.send(i,&request).await; continue;}
-                    ensure!(matches!(request.len(),9|10) && active.is_none_or(|r|number(&request)>r.epoch),"无效切换请求");
+                    if request[0]==PING {links.pong(i,request).await; continue;}
+                    ensure!(matches!(request.len(),9|10),"无效切换请求");
+                    if active.is_some_and(|r|number(&request)<=r.epoch) {
+                        links.paths[CANDIDATE]=None;
+                        app.nodes.lock().unwrap().fail("");
+                        continue;
+                    }
                     links.try_relay();
                     i=1;
                 }
@@ -642,7 +649,7 @@ pub async fn capture(mut links: Links, app: &App, id: u32) -> Result<()> {
                     continue;
                 }
                 ensure!(matches!(request.len(),9|10),"会话只允许观看");
-                if request[0]==PING {links.send(i,&request).await; continue;}
+                if request[0]==PING {links.pong(i,request).await; continue;}
                 let job=Request{route:i,preset:Preset::parse(request[0])?,epoch:number(&request),screen:request.get(9).copied().unwrap_or(0)};
                 if let Some(current)=active {
                     if job.epoch<current.epoch {continue;}
@@ -901,7 +908,7 @@ pub async fn render(mut links: Links, app: &App) -> Result<()> {
                     Some(Ok(Ok(Event::Registered(ep,udp,offer))))=>{
                         let route=app.preferences.lock().unwrap().select(links.available())?;
                         if links.send(route,&offer).await {
-                            switch.wait_for_peer(ep,udp,&offer,links.auth.clone());
+                            switch.wait_for_peer(ep,udp,offer,links.auth.clone());
                         } else {app.nodes.lock().unwrap().fail("原线路已断开，请重试");}
                     }
                     Some(Ok(Ok(Event::Ready(candidate))))=>{
@@ -1058,16 +1065,13 @@ pub async fn render(mut links: Links, app: &App) -> Result<()> {
                             continue;
                         }
                         let stamp=start.elapsed().as_micros() as u64;
-                        let mut msg=vec![PING];
-                        msg.extend(stamp.to_le_bytes());
                         path.outstanding=Some(stamp);
-                        links.send(route,&msg).await;
+                        links.send(route,&media::header(PING, stamp)).await;
                     }
                 }
                 let window=timing[i].window(prefs.preset.fps().min(host_fps)) + 2 * u32::from(prefs.game.is_some());
                 if inflight<window {
-                    let mut request=vec![prefs.preset.0];
-                    request.extend(epoch.to_le_bytes());
+                    let mut request=media::header(prefs.preset.0,epoch).to_vec();
                     if prefs.screen != 0 {request.push(prefs.screen);}
                     if links.send(i,&request).await {inflight+=1;}
                 }
@@ -1083,6 +1087,216 @@ pub async fn render(mut links: Links, app: &App) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn pair() -> Result<(Wire, Wire)> {
+        use mesh_protocol::wire;
+        use tokio::net::{TcpListener, TcpStream};
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let client = TcpStream::connect(listener.local_addr()?).await?;
+        Ok((wire(listener.accept().await?.0)?, wire(client)?))
+    }
+
+    #[tokio::test]
+    async fn clock_probe_extends_only_exact_pings_and_keeps_pause_legacy() -> Result<()> {
+        sodiumoxide::init().unwrap();
+        let (host, mut peer) = pair().await?;
+        let (rx, tx) = (SessionKey([1; 32]), SessionKey([2; 32]));
+        let mut cipher = MediaCipher::new(&tx, &rx, 0);
+        let links = Links::new([Some(host), None], (rx, tx), true);
+        let app = App::default();
+        let viewer = async {
+            for ping in [
+                b"\xffPMT6\x04\x03\x02\x81".as_slice(),
+                b"\xffPMT7\x04\x03\x02\x01",
+                b"\xffPMT7\x04\x03\x02\x01\x00",
+            ] {
+                peer.send(cipher.seal(ping)?.into()).await?;
+                assert_eq!(cipher.open(&peer.next().await.unwrap()?)?, ping);
+            }
+            let probe = b"\xffPMT7\x04\x03\x02\x81";
+            peer.send(cipher.seal(probe)?.into()).await?;
+            let reply = cipher.open(&peer.next().await.unwrap()?)?;
+            assert_eq!(reply.len(), 17);
+            assert_eq!(&reply[..9], probe);
+
+            let pull = media::header(0x32, 7);
+            peer.send(cipher.seal(&pull)?.into()).await?;
+            for notice in [STATS, FPS_LIMIT, GAME_MODE, PAUSED] {
+                assert!(cipher
+                    .open(&peer.next().await.unwrap()?)?
+                    .starts_with(notice));
+            }
+            let blank = cipher.open(&peer.next().await.unwrap()?)?;
+            assert_eq!(&blank[..9], &pull);
+            assert!(blank.len() > 9);
+            Ok::<_, anyhow::Error>(())
+        };
+        tokio::select! {
+            result=capture(links,&app,1)=>{result?;anyhow::bail!("capture stopped");},
+            result=timeout(IDLE,viewer)=>result?,
+        }
+    }
+
+    #[tokio::test]
+    async fn late_candidate_after_direct_rollback_keeps_capture_alive() -> Result<()> {
+        sodiumoxide::init().unwrap();
+        let (first, mut direct) = pair().await?;
+        let (second, mut candidate) = pair().await?;
+        let mut d = MediaCipher::new(&SessionKey([2; 32]), &SessionKey([1; 32]), 0);
+        let mut c = MediaCipher::new(&SessionKey([4; 32]), &SessionKey([3; 32]), 1);
+        let mut links = Links::new(
+            [Some(first), None],
+            (SessionKey([1; 32]), SessionKey([2; 32])),
+            true,
+        );
+        links.stage(
+            nodes::Candidate {
+                wire: second,
+                keys: (SessionKey([3; 32]), SessionKey([4; 32])),
+            },
+            true,
+        );
+        let app = App::default();
+        let viewer = async {
+            direct.send(d.seal(&media::header(0x32, 3))?.into()).await?;
+            assert_eq!(d.open(&direct.next().await.unwrap()?)?, STATS);
+            let probe = b"\xffPMT7\x01\x00\x00\x80";
+            candidate.send(c.seal(probe)?.into()).await?;
+            let reply = c.open(&candidate.next().await.unwrap()?)?;
+            assert_eq!(reply.len(), 17);
+            assert_eq!(&reply[..9], probe);
+            candidate
+                .send(c.seal(&media::header(0x32, 2))?.into())
+                .await?;
+            assert!(candidate.next().await.is_none());
+            let ping = media::header(PING, 100);
+            direct.send(d.seal(&ping)?.into()).await?;
+            loop {
+                if d.open(&direct.next().await.context("direct closed")??)? == ping {
+                    break;
+                }
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        tokio::select! {
+            result=capture(links,&app,1)=>{result?;anyhow::bail!("capture stopped");},
+            result=timeout(IDLE,viewer)=>result?,
+        }
+    }
+
+    #[tokio::test]
+    async fn timed_frames_follow_the_negotiated_link_through_trial_and_rollback() -> Result<()> {
+        sodiumoxide::init().unwrap();
+        let (relay, mut old_peer) = pair().await?;
+        let (candidate, mut new_peer) = pair().await?;
+        let (rx, tx) = (SessionKey([1; 32]), SessionKey([2; 32]));
+        let mut old_cipher = MediaCipher::new(&tx, &rx, 1);
+        let mut links = Links::new([None, Some(relay)], (rx, tx), true);
+        let (rx, tx) = (SessionKey([3; 32]), SessionKey([4; 32]));
+        let mut new_cipher = MediaCipher::new(&tx, &rx, 1);
+        links.stage(
+            nodes::Candidate {
+                wire: candidate,
+                keys: (rx, tx),
+            },
+            true,
+        );
+        let probe = b"\xffPMT7\x04\x03\x02\x81";
+        let before = clock_us();
+        links.pong(CANDIDATE, probe.to_vec()).await;
+        let reply = new_cipher.open(&new_peer.next().await.unwrap()?)?;
+        let stamp = u64::from_le_bytes(reply[9..].try_into()?);
+        assert!((before..=clock_us()).contains(&stamp));
+        let malformed = b"\xffPMT7\x04\x03\x02\x01\x00";
+        links.pong(1, malformed.to_vec()).await;
+        assert_eq!(
+            old_cipher.open(&old_peer.next().await.unwrap()?)?,
+            malformed
+        );
+        let job = Request {
+            route: 1,
+            preset: Preset(0x32),
+            epoch: 7,
+            screen: 0,
+        };
+        let frame = || {
+            let mut frame = EncodedFrame::new(job, (128, 72));
+            frame.data.extend_from_slice(&[0, 0, 0, 1, 0x65]);
+            frame
+        };
+        let legacy = [0x32, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0x65];
+        assert!(links.send_frame(frame(), true).await);
+        assert_eq!(old_cipher.open(&old_peer.next().await.unwrap()?)?, legacy);
+        links.try_relay();
+        let pending = frame();
+        let captured = pending.captured_us;
+        assert!(stamp <= captured && captured <= clock_us());
+        assert!(links.send_frame(pending, true).await);
+        let timed = new_cipher.open(&new_peer.next().await.unwrap()?)?;
+        assert_eq!(timed[0], 0xb2);
+        assert_eq!(&timed[1..14], &legacy[1..]);
+        assert_eq!(&timed[14..], &captured.to_le_bytes());
+        let mut cached = frame();
+        cached.captured_us = u64::MAX;
+        assert!(links.send_frame(cached, true).await);
+        assert_eq!(new_cipher.open(&new_peer.next().await.unwrap()?)?, legacy);
+        for (response, current) in [(frame(), false), (EncodedFrame::new(job, (128, 72)), true)] {
+            assert!(links.send_frame(response, current).await);
+            assert_eq!(
+                new_cipher.open(&new_peer.next().await.unwrap()?)?,
+                &legacy[..9]
+            );
+        }
+        links.rollback();
+        assert!(links.send_frame(frame(), true).await);
+        assert_eq!(old_cipher.open(&old_peer.next().await.unwrap()?)?, legacy);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn candidate_keeps_relay_counters_after_promotion() -> Result<()> {
+        use mesh_protocol::wire;
+        use sodiumoxide::crypto::secretbox::{Key, Nonce};
+        use tokio::net::{TcpListener, TcpStream};
+
+        sodiumoxide::init().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let (local, peer) = tokio::try_join!(
+            TcpStream::connect(listener.local_addr()?),
+            listener.accept()
+        )?;
+        let mut peer = wire(peer.0)?;
+        let mut links = Links::new(
+            [None, None],
+            (SessionKey([1; 32]), SessionKey([2; 32])),
+            false,
+        );
+        links.stage(
+            nodes::Candidate {
+                wire: wire(local)?,
+                keys: (SessionKey([3; 32]), SessionKey([4; 32])),
+            },
+            false,
+        );
+        for (route, counter) in [(CANDIDATE, 1), (1, 2)] {
+            let mut n = [0; 24];
+            n[0] = counter;
+            n[8] = 1;
+            assert!(links.send(route, PROBE).await);
+            let packet = timeout(IDLE, peer.next()).await?.unwrap()?;
+            assert_eq!(
+                &packet[..],
+                secretbox::seal(PROBE, &Nonce(n), &Key([4; 32]))
+            );
+            let reply = secretbox::seal(PROBE, &Nonce(n), &Key([3; 32]));
+            peer.send(reply.into()).await?;
+            assert_eq!(Links::read(&mut links.paths[route]).await?.unwrap(), PROBE);
+            if route == CANDIDATE {
+                links.try_relay();
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn high_refresh_window_covers_the_path_without_growing_on_congestion() {

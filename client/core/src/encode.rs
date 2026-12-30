@@ -49,6 +49,7 @@ impl Hardware {
         if len == 0 || len > self.bytes.len() {
             return false;
         }
+        data.reserve(len + 8);
         data.extend_from_slice(&self.bytes[..len]);
         true
     }

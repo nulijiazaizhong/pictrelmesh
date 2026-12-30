@@ -1,4 +1,7 @@
 mod bytes_codec;
+pub mod media;
+pub mod nodes;
+pub mod transport;
 include!(concat!(env!("OUT_DIR"), "/messages/mod.rs"));
 pub use rendezvous::{rendezvous_message::Union as Kind, RendezvousMessage as Msg, *};
 
