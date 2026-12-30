@@ -321,13 +321,9 @@ adb install -r .\app\build\outputs\apk\debug\app-debug.apk
 
 #### Android 联调
 
-在 `client/Android` 中可运行 `.\gradlew.bat test lintDebug assembleDebug assembleRelease connectedCheck`，其中 `connectedCheck` 需要已连接的设备。手动联调建议按下面的顺序进行。
+多机协作请使用 [Android 真机验证文档](docs/Android-Device-Testing.md)。先复制[分工与记录模板](docs/Android-Device-Testing.md#分工与记录模板)，每台手机完成基本流程和观看名额交接，再按设备条件分配线路、网页、性能与兼容性用例。
 
-- 在优先 P2P 模式下用同一局域网的 Windows 分享端测试，核对两端线路。仅断开直连，确认同一次批准后切换到中转、重新出画。再以 `ALWAYS_USE_RELAY=Y` 启动测试节点，核对从开始就走中转。另测错误节点公钥、取消和后台恢复。
-- 准备两个 0.3.6 节点，在 Windows 和 Android 保存同一组地址和公钥。批准一次后，从直连切到第二个节点，再选直连并切回中转。核对两端节点显示、画面恢复、暂停和退出。另测目标仅一端保存以及目标网络不可达。
-- 在网页中转模式下[配置 HTTPS 和 WebSocket 代理](#配置网页与房间链接)，检查错误证书能否被拒绝，以及未关联域名的链接能否通过粘贴使用。
-- 分别用 Windows 和浏览器创建单人房间，关闭自动同意。在 ARM64 手机上分别用 ID 和链接申请，检查批准前无画面、批准后显示动态内容。记录首帧时间、实际尺寸和解码器。
-- 用 1080p 动态内容持续观看 10 分钟，检查旋转、切到后台再返回、暂停遮挡和恢复。退出后立即用另一台设备申请，确认名额释放。另测断网、分享结束、拒绝、满员、超时、无效 ID 和软件解码回退。
+在 `client/Android` 中可运行 `.\gradlew.bat test lintDebug assembleDebug assembleRelease connectedCheck`，其中 `connectedCheck` 需要已连接的设备。
 
 ### 构建 Windows 客户端
 
