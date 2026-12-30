@@ -21,6 +21,7 @@ class NativeSession private constructor(val handle: Long) : AutoCloseable {
             -4L -> Result.Ended
             -5L -> Result.Error(nativeError(handle))
             -6L -> Result.Layout
+            -7L -> Result.Error(nativeError(handle), disconnected = true)
             else -> Result.Frame(buffer, packed)
         }
     }
@@ -50,7 +51,7 @@ class NativeSession private constructor(val handle: Long) : AutoCloseable {
         data object Blank : Result
         data object Layout : Result
         data object Ended : Result
-        data class Error(val message: String) : Result
+        data class Error(val message: String, val disconnected: Boolean = false) : Result
         class Frame(buffer: ByteBuffer, packed: Long, val deliveredNs: Long = System.nanoTime()) : Result {
             val ageUs = buffer.getLong(buffer.capacity() - Long.SIZE_BYTES)
             val data: ByteBuffer = buffer.asReadOnlyBuffer().apply { limit(packed.toInt()) }

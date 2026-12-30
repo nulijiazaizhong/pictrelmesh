@@ -51,7 +51,17 @@ pub enum Event {
     Layout,
     Blank,
     Ended,
+    Disconnected(String),
     Error(String),
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Disconnected(&'static str);
+
+impl std::fmt::Display for Disconnected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
 }
 
 struct Queue {
@@ -301,6 +311,7 @@ async fn drive(
         };
         let terminal = match &result {
             Ok(()) => Event::Ended,
+            Err(error) if error.is::<Disconnected>() => Event::Disconnected(error.to_string()),
             Err(error) => Event::Error(error.to_string()),
         };
         discard_video(&mut events.queue.items.lock().unwrap());

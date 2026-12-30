@@ -78,8 +78,30 @@ internal class PendingWatch {
     }
 }
 
+internal class WatchRecovery {
+    private val pending = PendingWatch()
+    private var resuming = false
+
+    fun background(phase: Phase) {
+        resuming = phase != Phase.Home && phase != Phase.Connecting && phase != Phase.Waiting
+    }
+
+    fun foregroundUpdate(phase: Phase) {
+        if (phase == Phase.Viewing || phase == Phase.Blank) resuming = false
+    }
+
+    fun ended(home: ViewerState, disconnected: Boolean) {
+        pending.cancel()
+        if (resuming && disconnected && home.canJoin) pending.request(home)
+        resuming = false
+    }
+
+    fun consume(current: ViewerState) = pending.consume(current)
+}
+
 class ViewerModel(app: Application) : AndroidViewModel(app) {
     private val pendingWatch = PendingWatch()
+    private val recovery = WatchRecovery()
     private val store = ServerProfiles(app)
     private val settings = app.getSharedPreferences("appearance", Context.MODE_PRIVATE)
     private val mutable = MutableStateFlow(ViewerState(loading = true,
@@ -196,10 +218,11 @@ class ViewerModel(app: Application) : AndroidViewModel(app) {
         }) { phase, aspect, error, presentationNs ->
             viewModelScope.launch {
                 if (session != generation) return@launch
-                if (phase == Phase.Home) {
-                    end(error)
+                if (error != null) {
+                    end(error.message, error.disconnected)
                     return@launch
                 }
+                if (active) recovery.foregroundUpdate(phase)
                 mutable.update { it.copy(phase = phase, aspect = aspect, presentationNs = presentationNs) }
                 if (phase == Phase.Waiting) startCountdown() else countdown?.cancel()
             }
@@ -222,7 +245,14 @@ class ViewerModel(app: Application) : AndroidViewModel(app) {
     fun foreground(value: Boolean) {
         if (active == value) return
         active = value
+        if (!active) recovery.background(state.value.phase)
         player?.foreground(value)
+        resumeWatch()
+    }
+
+    private fun resumeWatch() {
+        val current = state.value
+        if (active && recovery.consume(current)) join(current)
     }
 
     fun configure(options: StreamOptions) {
@@ -246,7 +276,7 @@ class ViewerModel(app: Application) : AndroidViewModel(app) {
     fun surfaceChanged(surface: Surface?, texture: Boolean = false) { player?.surfaceChanged(surface, texture) }
     fun leave() = end("")
 
-    private fun end(message: String) {
+    private fun end(message: String, disconnected: Boolean = false) {
         pendingWatch.cancel()
         generation++
         countdown?.cancel()
@@ -256,6 +286,8 @@ class ViewerModel(app: Application) : AndroidViewModel(app) {
             it.copy(phase = Phase.Home, aspect = 16f / 9, error = message, fullscreen = false, presentationNs = 0L,
                 options = StreamOptions(), stats = StreamStats(), screens = emptyList(), network = NetworkStatus())
         }
+        recovery.ended(state.value, disconnected)
+        resumeWatch()
     }
 
     override fun onCleared() { leave() }

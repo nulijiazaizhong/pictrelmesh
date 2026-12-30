@@ -4,6 +4,48 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ViewerStateTest {
+    private val recovery = WatchRecovery()
+    private val home = ViewerState(
+        profiles = Profiles(listOf(ServerProfile("A", "a.example", "A".repeat(43) + "=")), 0),
+        input = "012345678"
+    )
+
+    @Test fun backgroundDisconnectRetriesApprovedSessionsOnlyOnce() {
+        val approved = setOf(Phase.Negotiating, Phase.Receiving, Phase.Recovering, Phase.Viewing, Phase.Blank)
+        for (phase in Phase.entries) {
+            recovery.background(phase)
+            recovery.ended(home, disconnected = true)
+            assertEquals(phase.name, phase in approved, recovery.consume(home))
+            assertFalse(recovery.consume(home))
+            recovery.ended(home, disconnected = true)
+            assertFalse(recovery.consume(home))
+        }
+    }
+
+    @Test fun lossAfterForegroundRetriesOnlyUntilFreshVideoOrPause() {
+        recovery.background(Phase.Viewing)
+        assertFalse(recovery.consume(home))
+        recovery.foregroundUpdate(Phase.Receiving)
+        recovery.ended(home, disconnected = true)
+        assertTrue(recovery.consume(home))
+        for (phase in listOf(Phase.Viewing, Phase.Blank)) {
+            recovery.background(phase)
+            recovery.foregroundUpdate(phase)
+            recovery.ended(home, disconnected = true)
+            assertFalse(recovery.consume(home))
+        }
+    }
+
+    @Test fun exitOrChangedTargetCancelsBackgroundRetry() {
+        recovery.background(Phase.Viewing)
+        recovery.ended(home, disconnected = false)
+        assertFalse(recovery.consume(home))
+        recovery.background(Phase.Viewing)
+        recovery.ended(home, disconnected = true)
+        assertFalse(recovery.consume(home.copy(input = "987654321")))
+        assertFalse(recovery.consume(home))
+    }
+
     @Test fun outputCancelsRecoveryDeadline() {
         val timer = FrameDeadline()
         timer.arm(100, 6000)

@@ -104,6 +104,10 @@ pub extern "system" fn Java_local_nativebridge_NativeSession_nativeNext<'a>(
             Ok(Some(Event::Negotiating)) => -2,
             Ok(Some(Event::Blank)) => -3,
             Ok(Some(Event::Layout)) => -6,
+            Ok(Some(Event::Disconnected(reason))) => {
+                *viewer.error.lock().unwrap() = reason;
+                -7
+            }
             Ok(Some(Event::Error(reason))) => {
                 *viewer.error.lock().unwrap() = reason;
                 -5

@@ -248,8 +248,20 @@ async fn server_relay_eof_after_approval_is_reported_as_ambiguous() -> Result<()
     drop(r.ws);
     let ended = timeout(WAIT, r.events.recv()).await?;
     assert!(
-        matches!(ended, Some(Event::Error(reason)) if reason.contains("分享已结束或连接已中断"))
+        matches!(ended, Some(Event::Disconnected(reason)) if reason.contains("分享已结束或连接已中断"))
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn suspended_stream_timeout_reports_connection_loss() -> Result<()> {
+    let mut r = Relay::start().await?;
+    let mut c = r.ready(&SESSION).await?;
+    r.pull(&mut c).await?;
+    session::dispatch(&r.commands, Command::Suspend).await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(9)).await;
+    assert!(matches!(r.event().await?, Event::Disconnected(_)));
     Ok(())
 }
 

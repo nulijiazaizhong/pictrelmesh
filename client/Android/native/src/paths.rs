@@ -48,16 +48,18 @@ impl Link {
     async fn write(&mut self, data: &[u8]) -> Result<()> {
         let packet = self.cipher.seal(data)?;
         match &mut self.channel {
-            Channel::Web(ws) => send(ws, Message::binary(packet)).await,
+            Channel::Web(ws) => send(ws, Message::binary(packet))
+                .await
+                .context(Disconnected("服务器连接已断开")),
             Channel::Tcp(w) => timeout(Duration::from_secs(2), w.send(packet.into()))
                 .await
-                .context("发送超时")?
-                .context("观看连接已断开"),
+                .context(Disconnected("发送超时"))?
+                .context(Disconnected("观看连接已断开")),
         }
     }
 
     async fn read(&mut self) -> Result<Option<Vec<u8>>> {
-        let disconnected = "分享已结束或连接已中断，请重新申请观看";
+        let disconnected = Disconnected("分享已结束或连接已中断，请重新申请观看");
         let data = match &mut self.channel {
             Channel::Web(ws) => match receive(ws).await.context(disconnected)? {
                 Message::Close(_) => return Ok(None),
@@ -310,7 +312,7 @@ pub(super) async fn stream(
         } else {
             tokio::select! {
                 biased;
-                _ = sleep_until(deadline) => Err(anyhow!("接收画面超时，请重新申请")),
+                _ = sleep_until(deadline) => Err(anyhow!(Disconnected("接收画面超时，请重新申请"))),
                 _ = queue.changed.notified() => {
                     let report = queue.pull.lock().unwrap().report.take();
                     let Some(data) = report else { continue };
@@ -320,9 +322,9 @@ pub(super) async fn stream(
                     pairing.task=None;
                     match step {
                         Ok(Step::Registered(ep,udp,offer))=>{
-                            if active.write(&offer).await.is_err(){
+                            if let Err(error) = active.write(&offer).await {
                                 queue.network.lock().unwrap().finish("原线路已断开，请重试");
-                                Err(anyhow!("原线路已断开"))
+                                Err(error)
                             }else{
                                 pairing.verify(ep,udp,offer,auth.as_ref().unwrap().clone());
                                 continue;

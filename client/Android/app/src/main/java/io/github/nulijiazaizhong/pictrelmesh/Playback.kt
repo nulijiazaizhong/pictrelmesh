@@ -22,7 +22,7 @@ internal class Playback(
     room: String,
     private var active: Boolean,
     private val metrics: (StreamStats, List<SharedScreen>, StreamOptions, NetworkStatus) -> Unit,
-    private val update: (Phase, Float, String, Long) -> Unit
+    private val update: (Phase, Float, Result.Error?, Long) -> Unit
 ) : AutoCloseable {
     private val worker = HandlerThread("PictrelMesh video", android.os.Process.THREAD_PRIORITY_DISPLAY).apply { start() }
     private val handler = Handler(worker.looper)
@@ -64,7 +64,7 @@ internal class Playback(
         phase = next
         aspect = ratio
         val stamp = if (next == Phase.Viewing) decoder?.presentationNs ?: 0L else 0L
-        update(next, aspect, "", stamp)
+        update(next, aspect, null, stamp)
     }
 
     private fun pump() {
@@ -88,7 +88,7 @@ internal class Playback(
                     releaseDecoder()
                 }
                 Result.Ended -> return finish("分享已结束")
-                is Result.Error -> return finish(event.message.ifEmpty { "连接失败，请重新申请" })
+                is Result.Error -> return finish(event.message.ifEmpty { "连接失败，请重新申请" }, event.disconnected)
                 is Result.Frame -> if (pulling && !awaitingLayout) {
                     if (decoder == null) readStatus()
                     val target = surface
@@ -266,8 +266,8 @@ internal class Playback(
         if (queued && next == null) detached.await()
     }
 
-    private fun finish(message: String) {
-        if (!closed) update(Phase.Home, aspect, message, 0L)
+    private fun finish(message: String, disconnected: Boolean = false) {
+        if (!closed) update(Phase.Home, aspect, Result.Error(message, disconnected), 0L)
     }
 
     override fun close() {
