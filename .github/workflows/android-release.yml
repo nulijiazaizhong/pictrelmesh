@@ -1,0 +1,107 @@
+name: Android release
+
+on:
+  workflow_call:
+    inputs:
+      sha:
+        required: true
+        type: string
+      version:
+        required: true
+        type: string
+    secrets:
+      ANDROID_KEYSTORE_BASE64:
+        required: true
+      ANDROID_KEYSTORE_PASSWORD:
+        required: true
+      ANDROID_KEY_ALIAS:
+        required: true
+      ANDROID_KEY_PASSWORD:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Set up Android SDK, NDK and Rust
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          & "$env:ANDROID_HOME\cmdline-tools\latest\bin\sdkmanager.bat" 'platforms;android-37.0' 'build-tools;36.0.0' 'ndk;29.0.14206865'
+          rustup toolchain install 1.89.0 --profile minimal --target aarch64-linux-android --target x86_64-linux-android
+          rustup override set 1.89.0
+          cargo install cargo-ndk --version 4.1.2 --locked
+      - name: Test and build Android ARM64
+        working-directory: client/Android
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo test --locked -p android-native
+          .\gradlew.bat --no-daemon test lintDebug assembleRelease
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-unsigned-${{ inputs.version }}
+          path: client/Android/app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ inputs.version }}
+      APK: PictrelMesh-${{ inputs.version }}-Android-arm64.apk
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-unsigned-${{ inputs.version }}
+      - name: Verify package and alignment
+        run: |
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          if [[ ! -x "$tools/apksigner" ]]; then sdkmanager 'build-tools;36.0.0'; fi
+          echo "$tools" >> "$GITHUB_PATH"
+          "$tools/aapt2" dump badging app-release-unsigned.apk > badging.txt
+          grep -F "package: name='io.github.nulijiazaizhong.pictrelmesh'" badging.txt | grep -F "versionName='$VERSION'"
+          grep -Fx "native-code: 'arm64-v8a'" badging.txt
+          unzip -t app-release-unsigned.apk lib/arm64-v8a/libandroid_native.so
+          "$tools/zipalign" -c -P 16 4 app-release-unsigned.apk
+      - name: Sign and verify release APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          : "${ANDROID_KEYSTORE_BASE64:?Missing ANDROID_KEYSTORE_BASE64}"
+          : "${ANDROID_KEYSTORE_PASSWORD:?Missing ANDROID_KEYSTORE_PASSWORD}"
+          : "${ANDROID_KEY_ALIAS:?Missing ANDROID_KEY_ALIAS}"
+          : "${ANDROID_KEY_PASSWORD:?Missing ANDROID_KEY_PASSWORD}"
+          store=$(mktemp)
+          trap 'rm -f "$store"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$store"
+          apksigner sign --ks "$store" --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
+            --out "$APK" app-release-unsigned.apk
+          apksigner verify --verbose --print-certs "$APK"
+          zipalign -c -P 16 4 "$APK"
+          sha256sum "$APK" > "$APK.sha256"
+      - name: Publish signed APK and checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_SHA: ${{ inputs.sha }}
+        run: |
+          gh release create "android-v$VERSION" "$APK" "$APK.sha256" --target "$RELEASE_SHA" --latest=false \
+            --title "PictrelMesh Android $VERSION" \
+            --notes '适用于 Android 12 及以上 ARM64 设备。请下载 APK 安装，源码见本页 Source code。'

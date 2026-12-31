@@ -378,11 +378,35 @@ pwsh -File client/windows/installer/Build.ps1
 
 ### GitHub Actions 与发布
 
-**只做检测**　打开 [Windows release](https://github.com/nulijiazaizhong/pictrelmesh/actions/workflows/windows-release.yml)，点击 **Run workflow**，选择 `main`，**将 `tag` 留空**。工作流会检查版本、运行 Flutter 分析和测试、编译客户端、打包并验证安装与卸载，最后上传 `PictrelMesh-Windows-x64` 产物。
+[Release 工作流](.github/workflows/release.yml) 检查推送到 `main` 的每条提交。发布提交的**第一行**必须完整写成 `[release]bump X.Y.Z`，区分大小写，`bump` 后有一个空格。版本号使用三段数字，说明写在正文。普通推送可能在 Actions 里显示为已跳过，单独推送标签或手动运行都不会启动发布。
 
-**发布 Windows 正式版**　同步更新 `client/pubspec.yaml`、`client/core/Cargo.toml`、`Cargo.lock` 和 `client/lib/updates.dart` 中的客户端版本，更新 `NOTICE` 和本文下载链接。测试通过并推送到 `main` 后，推送对应的小写 `v` 标签，例如 `v0.10.10`。手动发布时 `tag` 必须是远程已存在、尚未发布的标签，大小写和版本号须完全一致。
+例如，准备好 Android `0.7.1` 的版本改动并暂存后，执行以下命令。
 
-**发布服务端**　网页资源随 Rust 二进制编译，修改网页后需重建镜像。更新 `server/Cargo.toml`、锁文件、`deploy/.env.example`、`NOTICE` 和下载链接。在已登录 Docker Hub、工作区干净且与 `origin/main` 一致的环境中，用 PowerShell 7.4+ 执行 `pwsh -File deploy/publish-server.ps1`。脚本构建并验证镜像，推送 `server-v<版本>` 标签，等 [服务端工作流](.github/workflows/server-release.yml) 发布源码和 `compose.yml` 后再推送 Docker Hub 的 `latest`。
+```sh
+git commit -m "[release]bump 0.7.1"
+git push origin main
+```
+
+工作流按**带标记提交**中的版本文件选择发布目标，构建该提交并自动创建标签。同一次推送可以包含多条发布提交。多个端版本相同时，只选择相对第一父提交修改了版本号的端。版本不匹配、同一推送重复指定同一标签或已有标签指向其他提交时，筛选会失败。
+
+| 发布目标 | 发布前同步版本 | 标签和 GitHub Release 附件 |
+| --- | --- | --- |
+| [Windows](.github/workflows/windows-release.yml) | `client/pubspec.yaml`、`client/core/Cargo.toml`、`Cargo.lock`、`client/lib/updates.dart` | `vX.Y.Z`，安装 EXE 和便携 ZIP，设为 `Latest` 供 Windows 检查更新 |
+| [Android](.github/workflows/android-release.yml) | `client/Android/app/build.gradle.kts` 的 `versionName`，每次升级递增 `versionCode` | `android-vX.Y.Z`，签名的 ARM64 APK 和 `.sha256` 校验文件 |
+| [服务端](.github/workflows/server-release.yml) | `server/Cargo.toml`、`Cargo.lock`、`deploy/.env.example` | `server-vX.Y.Z`，`compose.yml` 和对应源码 |
+
+发布前同步 `NOTICE` 和下载链接，按上面的本地命令完成测试。Windows 工作流还会验证安装、重装与卸载。Android 工作流执行 Rust 和 Gradle 测试、Lint、Release 构建，检查 APK 的包名、版本、ABI、签名和 16 KiB 对齐。
+
+**首次发布 Android**　维护者在仓库 `Settings → Secrets and variables → Actions` 配置以下四个 Repository secrets。使用专用的正式签名密钥，妥善备份并在后续版本沿用。调试包与正式包若签名不同，Android 会拒绝覆盖安装。
+
+| Secret | 内容 |
+| --- | --- |
+| `ANDROID_KEYSTORE_BASE64` | 正式签名密钥库文件的单行 Base64 编码 |
+| `ANDROID_KEYSTORE_PASSWORD` | 密钥库密码 |
+| `ANDROID_KEY_ALIAS` | 签名密钥别名 |
+| `ANDROID_KEY_PASSWORD` | 签名密钥密码，与密钥库密码相同时也填入 |
+
+**发布服务端镜像**　等 GitHub Release 发布后，在已登录 Docker Hub、工作区干净且与 `origin/main` 一致的环境中，用 PowerShell 7.4+ 执行 `pwsh -File deploy/publish-server.ps1`。脚本核对远端发布标签，使用该标签的提交构建并验证镜像，再推送 Docker Hub 的 `latest`。
 
 ## 源码与许可
 

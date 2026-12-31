@@ -18,7 +18,7 @@ Windows includes the NVENC API 12.1 header from nv-codec-headers n12.1.14.0
 (https://github.com/FFmpeg/nv-codec-headers/tree/n12.1.14.0, NVIDIA Corporation,
 see licenses/nvEncodeAPI.txt). The optional encoder is provided by the NVIDIA driver.
 
-Android viewer 0.4.0 (development, 2026-12-30) — GNU AGPL v3. See LICENSE.
+Android viewer 0.7.0 (development, 2026-12-31) — GNU AGPL v3. See LICENSE.
 The Android application in client/Android uses Kotlin, kotlinx.coroutines and
 AndroidX (Activity, Core, Lifecycle, Compose UI, Material 3 and Graphics Path)
 under Apache License 2.0. See client/Android/gradle/libs.versions.toml.

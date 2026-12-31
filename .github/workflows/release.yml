@@ -1,0 +1,71 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  select:
+    if: >-
+      github.event.deleted == false &&
+      contains(join(github.event.commits.*.message, '|'), '[release]bump ')
+    runs-on: ubuntu-latest
+    outputs:
+      windows: ${{ steps.select.outputs.windows }}
+      android: ${{ steps.select.outputs.android }}
+      server: ${{ steps.select.outputs.server }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: select
+        run: python3 .github/scripts/select_release.py
+
+  windows:
+    needs: select
+    if: needs.select.outputs.windows != '[]'
+    permissions:
+      contents: write
+    strategy:
+      max-parallel: 1
+      matrix:
+        release: ${{ fromJSON(needs.select.outputs.windows) }}
+    uses: ./.github/workflows/windows-release.yml
+    with:
+      sha: ${{ matrix.release.sha }}
+      version: ${{ matrix.release.version }}
+
+  android:
+    needs: select
+    if: needs.select.outputs.android != '[]'
+    permissions:
+      contents: write
+    strategy:
+      matrix:
+        release: ${{ fromJSON(needs.select.outputs.android) }}
+    uses: ./.github/workflows/android-release.yml
+    with:
+      sha: ${{ matrix.release.sha }}
+      version: ${{ matrix.release.version }}
+    secrets:
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+
+  server:
+    needs: select
+    if: needs.select.outputs.server != '[]'
+    permissions:
+      contents: write
+    strategy:
+      matrix:
+        release: ${{ fromJSON(needs.select.outputs.server) }}
+    uses: ./.github/workflows/server-release.yml
+    with:
+      sha: ${{ matrix.release.sha }}
+      version: ${{ matrix.release.version }}
